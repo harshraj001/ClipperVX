@@ -379,7 +379,7 @@ class LLMClipSelector:
                 log_dir = self.config.output_dir / ".debug_logs"
                 log_dir.mkdir(parents=True, exist_ok=True)
                 log_file = log_dir / "llm_selector.log"
-                with open(log_file, "a") as f:
+                with open(log_file, "a", encoding="utf-8") as f:
                     f.write(f"\n{'='*80}\n")
                     f.write(f"TIMESTAMP: {datetime.now()}\n")
                     f.write(f"TYPE: CLIP_SELECTION\n")

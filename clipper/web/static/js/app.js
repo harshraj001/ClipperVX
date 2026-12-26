@@ -213,6 +213,11 @@
         checkYouTubeStatus();
     }
 
+    // Titles come from YouTube and from the AI, so they are never put in the page as code
+    function esc(text) {
+        return String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+    }
+
     // Copy helper
     function copyToClipboard(inputElement, btnElement) {
         inputElement.select();
@@ -329,7 +334,7 @@
 
             if (elements.llmModel) {
                 elements.llmModel.innerHTML = data.models.map(m =>
-                    `<option value="${m.id}">${m.name}</option>`
+                    `<option value="${esc(m.id)}">${esc(m.name)}</option>`
                 ).join('');
 
                 // Restore saved model if available for this provider
@@ -814,7 +819,9 @@
 
     function addLog(message) {
         const time = new Date().toLocaleTimeString();
-        elements.progressLog.innerHTML += `<div>[${time}] ${message}</div>`;
+        const line = document.createElement('div');
+        line.textContent = `[${time}] ${message}`;
+        elements.progressLog.appendChild(line);
         elements.progressLog.scrollTop = elements.progressLog.scrollHeight;
     }
 
@@ -833,7 +840,7 @@
         }
 
         clips.forEach(clip => {
-            const relativePath = clip.relative_path || `${videoId}/${clip.filename}`;
+            const relativePath = esc((clip.relative_path || `${videoId}/${clip.filename}`).split('/').map(encodeURIComponent).join('/'));
 
             const card = document.createElement('div');
             card.className = 'clip-card';
@@ -842,12 +849,12 @@
                     <source src="/output/${relativePath}" type="video/mp4">
                 </video>
                 <div class="clip-info">
-                    <div class="clip-name" title="${clip.filename}">${clip.filename}</div>
-                    <div class="clip-hook">${clip.hook || ''}</div>
+                    <div class="clip-name" title="${esc(clip.filename)}">${esc(clip.filename)}</div>
+                    <div class="clip-hook">${esc(clip.hook)}</div>
                 </div>
                 <div class="clip-actions" style="display: flex; gap: 8px;">
                     <button class="btn-primary view-details-btn" style="flex: 1;">Clip Details</button>
-                    <a href="/output/${relativePath}" download="${clip.filename}" class="btn-secondary" style="flex: 1; text-align: center;">Download</a>
+                    <a href="/output/${relativePath}" download="${esc(clip.filename)}" class="btn-secondary" style="flex: 1; text-align: center;">Download</a>
                 </div>
                 <button class="btn-secondary youtube-single-btn" style="margin-top: 8px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
@@ -1034,10 +1041,10 @@
 
                     item.innerHTML = `
                         <div class="history-item-info">
-                            <div class="history-item-title">${job.title || job.video_id || job.id}</div>
-                            <div class="history-item-meta">${created} • Font: ${job.font || 'Default'}</div>
+                            <div class="history-item-title">${esc(job.title || job.video_id || job.id)}</div>
+                            <div class="history-item-meta">${created} • Font: ${esc(job.font || 'Default')}</div>
                         </div>
-                        <span class="history-item-status ${job.status}">${statusText}</span>
+                        <span class="history-item-status ${esc(job.status)}">${esc(statusText)}</span>
                     `;
 
                     // Click to view results if complete

@@ -184,18 +184,25 @@ def clean():
 
 @app.command()
 def gui(
-    host: str = typer.Option("0.0.0.0", "--host", "-h", help="Host to bind to"),
+    host: str = typer.Option("127.0.0.1", "--host", "-h", help="Address to listen on. Anything but this computer needs CLIPPER_PASSWORD"),
     port: int = typer.Option(5000, "--port", "-p", help="Port to bind to"),
     debug: bool = typer.Option(False, "--debug", help="Enable debug mode")
 ):
     """Launch the web GUI interface."""
+    from .web_security import check_can_listen
     from .web_server import run_server
-    
+
+    try:
+        check_can_listen(host, debug)
+    except RuntimeError as error:
+        console.print(f"[red]{error}[/]")
+        raise typer.Exit(1)
+
     import webbrowser
     from threading import Timer
 
     console.print(f"\n[bold cyan]ClipperVX[/] Web Interface")
-    url = f"http://{host}:{port}"
+    url = f"http://{'localhost' if host in ('0.0.0.0', '::') else host}:{port}"
     console.print(f"[dim]Starting server at[/] {url}\n")
     
     if not debug:  # Avoid double opening in debug reloader

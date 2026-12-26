@@ -1,6 +1,7 @@
 """Flask web server for ClipperVX GUI."""
 
 import os
+import re
 import json
 import time
 import uuid
@@ -9,7 +10,8 @@ import threading
 import signal
 import subprocess
 from pathlib import Path
-from flask import Flask, render_template, request, jsonify, send_from_directory, Response, session, redirect, url_for
+from flask import Flask, render_template, request, jsonify, send_from_directory, session, redirect, url_for
+from markupsafe import escape
 from werkzeug.utils import secure_filename
 import datetime
 import random
@@ -19,6 +21,7 @@ from .orchestrator import ClipperOrchestrator
 from .downloader import YouTubeDownloader
 from .uploader import YouTubeUploader
 from .utils import get_logger, validate_youtube_url, extract_video_id
+from .web_security import check_can_listen, protect
 
 logger = get_logger(__name__)
 
@@ -30,6 +33,8 @@ app = Flask(__name__,
 app.config['SECRET_KEY'] = os.urandom(24)
 app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024 * 1024  # 2GB max upload
 
+protect(app)
+
 # Paths
 JOBS_FILE = Path.home() / ".clippervx" / "jobs.json"
 FONTS_DIR = Path(__file__).parent.parent / "fonts"
@@ -40,11 +45,13 @@ os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
 # Global state
 processing_jobs = {}
 stop_flags = {}  # job_id -> threading.Event for cancellation
+jobs_lock = threading.Lock()
+
+VIDEO_TYPES = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 
 
 def get_video_formats(url: str) -> list:
     """Get available video formats for quality selection."""
-    import subprocess
     
     try:
         result = subprocess.run(
@@ -85,23 +92,50 @@ def load_jobs() -> dict:
     """Load jobs from persistent storage."""
     if JOBS_FILE.exists():
         try:
-            return json.loads(JOBS_FILE.read_text())
+            return json.loads(JOBS_FILE.read_text(encoding="utf-8"))
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
     return {}
 
 
 def save_jobs(jobs: dict):
-    """Save jobs to persistent storage."""
+    """Save jobs to persistent storage. Several jobs can finish at once, so the file is swapped in one step."""
     try:
-        JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        JOBS_FILE.write_text(json.dumps(jobs, indent=2))
+        with jobs_lock:
+            JOBS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            fresh = JOBS_FILE.with_suffix(".tmp")
+            fresh.write_text(json.dumps(jobs, indent=2), encoding="utf-8")
+            os.replace(fresh, JOBS_FILE)
     except Exception as e:
         logger.error(f"Failed to save jobs: {e}")
 
 
+def interrupted(jobs: dict) -> dict:
+    """Jobs that were running when the server stopped will never finish, so say so."""
+    for job in jobs.values():
+        if job.get("status") in ("started", "processing"):
+            job.update(status="error", error="ClipperVX was closed before this finished", progress=0)
+    return jobs
+
+
 # Load existing jobs on startup
-processing_jobs.update(load_jobs())
+processing_jobs.update(interrupted(load_jobs()))
+
+
+def upload_inside(folder: Path, path: str) -> Path | None:
+    """The file at `path`, but only if it is really inside `folder`."""
+    try:
+        full = Path(path).resolve()
+        return full if full.is_relative_to(folder.resolve()) and full.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def number(value, low: int, high: int, usual: int) -> int:
+    try:
+        return max(low, min(high, int(value)))
+    except (TypeError, ValueError):
+        return usual
 
 
 @app.route('/')
@@ -175,7 +209,7 @@ def stop_job(job_id):
         return jsonify({"error": "Job not found"}), 404
     
     job = processing_jobs[job_id]
-    if job.get("status") != "processing":
+    if job.get("status") not in ("started", "processing"):
         return jsonify({"error": "Job is not running"}), 400
     
     # Set stop flag
@@ -278,7 +312,7 @@ def youtube_callback():
         
     except Exception as e:
         logger.error(f"YouTube callback error: {e}")
-        return f"Authentication failed: {e}", 500
+        return f"Authentication failed: {escape(str(e))}", 500
 
 
 @app.route('/api/auth/youtube/status')
@@ -336,7 +370,7 @@ def upload_clip():
         return jsonify({"error": "Job not found"}), 404
         
     job = processing_jobs[job_id]
-    if clip_index >= len(job.get('clips', [])):
+    if not isinstance(clip_index, int) or not 0 <= clip_index < len(job.get('clips', [])):
         return jsonify({"error": "Clip index out of range"}), 400
         
     clip = job['clips'][clip_index]
@@ -434,7 +468,6 @@ def get_video_info():
     
     video_id = extract_video_id(url)
     
-    import subprocess
     try:
         result = subprocess.run(
             ["yt-dlp", "--dump-json", "--no-download", url],
@@ -489,12 +522,18 @@ def upload_video():
     upload_dir = config.temp_dir / video_id
     upload_dir.mkdir(parents=True, exist_ok=True)
     
+    # A name in another alphabet can lose every letter here, so only trust its ending
+    kind = Path(file.filename).suffix.lower()
+    if kind not in VIDEO_TYPES:
+        upload_dir.rmdir()
+        return jsonify({"error": f"Use a video file: {', '.join(sorted(VIDEO_TYPES))}"}), 400
     filename = secure_filename(file.filename)
+    if not filename.lower().endswith(kind):
+        filename = f"video{kind}"
     video_path = upload_dir / filename
     file.save(str(video_path))
     
     # Get video duration using ffprobe
-    import subprocess
     thumbnail_url = ""
     try:
         result = subprocess.run(
@@ -518,12 +557,13 @@ def upload_video():
         )
         if thumbnail_path.exists():
             thumbnail_url = f"/thumbnails/{video_id}/thumbnail.jpg"
-    except:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        logger.warning(f"Could not read the uploaded video: {e}")
         duration = 0
     
     return jsonify({
         "video_id": video_id,
-        "title": filename,
+        "title": Path(file.filename).name,
         "duration": duration,
         "path": str(video_path),
         "thumbnail": thumbnail_url,
@@ -534,14 +574,16 @@ def upload_video():
 @app.route('/api/process', methods=['POST'])
 def process_video():
     """Start video processing."""
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Send the settings as JSON"}), 400
     url = data.get('url')
     local_path = data.get('local_path')
     video_id = data.get('video_id')
     quality = data.get('quality', 'best')
-    max_clips = data.get('clips', 3)
-    min_length = data.get('min_length', 15)
-    max_length = data.get('max_length', 60)
+    max_clips = number(data.get('clips'), 1, 20, 3)
+    min_length = number(data.get('min_length'), 5, 180, 15)
+    max_length = max(min_length, number(data.get('max_length'), 5, 180, 60))
     gemini_key = data.get('gemini_key', '')
     openai_key = data.get('openai_key', '')
     llm_provider = data.get('llm_provider', 'gemini')
@@ -555,7 +597,18 @@ def process_video():
     if url and not validate_youtube_url(url):
         return jsonify({"error": "Invalid URL"}), 400
     
-    if not video_id:
+    if local_path:
+        local_path = upload_inside(Path(Config.load_default().temp_dir), str(local_path))
+        if not local_path:
+            return jsonify({"error": "Upload the video first"}), 400
+
+    if font not in AVAILABLE_FONTS:
+        return jsonify({"error": "Unknown font"}), 400
+
+    if not re.fullmatch(r"[\w+.\-]{1,40}", str(quality)):
+        return jsonify({"error": "Unknown quality"}), 400
+
+    if not re.fullmatch(r"[\w-]{1,64}", str(video_id or "")):
         video_id = extract_video_id(url) if url else f"local_{uuid.uuid4().hex[:8]}"
     
     job_id = f"{video_id}_{int(time.time())}"
@@ -722,47 +775,25 @@ def job_status(job_id):
 
 @app.route('/output/<path:filename>')
 def serve_output(filename):
-    """Serve generated video files."""
-    config = Config.load_default()
-    # Resolve to absolute path
-    output_dir = Path(config.output_dir).resolve()
-    file_path = output_dir / filename
-    
-    logger.info(f"Serving file: {file_path}")
-    
-    if not file_path.exists():
-        logger.error(f"File not found: {file_path}")
-        return jsonify({"error": f"File not found: {filename}"}), 404
-    
-    # Read and serve file directly for better compatibility
-    def generate():
-        with open(file_path, 'rb') as f:
-            while True:
-                chunk = f.read(1024 * 1024)  # 1MB chunks
-                if not chunk:
-                    break
-                yield chunk
-    
-    return Response(generate(), mimetype='video/mp4')
+    """Serve generated clips. Nothing outside the output folder, and parts of a file so the player can skip."""
+    if not filename.lower().endswith(".mp4"):
+        return jsonify({"error": "File not found"}), 404
+    return send_from_directory(Path(Config.load_default().output_dir).resolve(), filename, mimetype='video/mp4', conditional=True)
 
 
 @app.route('/thumbnails/<path:filename>')
 def serve_thumbnail(filename):
     """Serve thumbnail images for local uploads."""
-    config = Config.load_default()
-    temp_dir = Path(config.temp_dir).resolve()
-    file_path = temp_dir / filename
-    
-    if not file_path.exists():
+    if not filename.endswith("/thumbnail.jpg"):
         return jsonify({"error": "Thumbnail not found"}), 404
-    
-    return send_from_directory(str(file_path.parent), file_path.name, mimetype='image/jpeg')
+    return send_from_directory(Path(Config.load_default().temp_dir).resolve(), filename, mimetype='image/jpeg')
 
 
-def run_server(host='0.0.0.0', port=5000, debug=False):
-    """Run the web server."""
+def run_server(host='127.0.0.1', port=5000, debug=False):
+    """Run the web server. Only this computer can open it, unless a password is set (see web_security)."""
+    check_can_listen(host, debug)
     app.run(host=host, port=port, debug=debug, threaded=True)
 
 
 if __name__ == '__main__':
-    run_server(debug=True)
+    run_server()
