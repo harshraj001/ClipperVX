@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import List, Tuple
 
-from ..transcriber import Transcript, Segment
+from ..transcriber import Transcript
 from ..utils import get_logger
 
 logger = get_logger(__name__)
@@ -116,57 +116,28 @@ class HeuristicSelector:
         if not transcript.segments:
             return candidates
         
-        # Use sliding window approach
-        window_sizes = [15, 30, 45, 60]
-        step_size = 5  # seconds
-        
-        total_duration = transcript.duration
-        
-        for window_size in window_sizes:
-            if window_size > total_duration:
+        # Start at the beginning of a line and end at the end of one, always within the lengths asked for
+        segments = transcript.segments
+        targets = [self.min_length, (self.min_length + self.max_length) / 2, self.max_length]
+        for i, first in enumerate(segments):
+            ends = []
+            for last in segments[i:]:
+                if last.end - first.start > self.max_length:
+                    break
+                if last.end - first.start >= self.min_length:
+                    ends.append(last.end)
+            if not ends:
                 continue
-            
-            current = 0.0
-            while current + window_size <= total_duration:
-                end = current + window_size
-                
-                # Snap to segment boundaries if possible
-                start_seg = self._find_nearest_segment_start(transcript, current)
-                end_seg = self._find_nearest_segment_end(transcript, end)
-                
-                if end_seg - start_seg >= self.min_length:
-                    text = transcript.get_text_in_range(start_seg, end_seg)
-                    candidates.append((start_seg, end_seg, text))
-                
-                current += step_size
-        
+            for end in {min(ends, key=lambda e: abs(e - first.start - target)) for target in targets}:
+                candidates.append((first.start, end, transcript.get_text_in_range(first.start, end)))
+
+        if not candidates and transcript.duration:
+            # Shorter than the shortest clip, or one long line: use what there is
+            start = segments[0].start
+            end = min(segments[-1].end, start + self.max_length)
+            candidates.append((start, end, transcript.get_text_in_range(start, end)))
+
         return candidates
-    
-    def _find_nearest_segment_start(self, transcript: Transcript, time: float) -> float:
-        """Find nearest segment start time."""
-        nearest = time
-        min_diff = float('inf')
-        
-        for segment in transcript.segments:
-            diff = abs(segment.start - time)
-            if diff < min_diff:
-                min_diff = diff
-                nearest = segment.start
-        
-        return nearest
-    
-    def _find_nearest_segment_end(self, transcript: Transcript, time: float) -> float:
-        """Find nearest segment end time."""
-        nearest = time
-        min_diff = float('inf')
-        
-        for segment in transcript.segments:
-            diff = abs(segment.end - time)
-            if diff < min_diff:
-                min_diff = diff
-                nearest = segment.end
-        
-        return nearest
     
     def _score_candidate(
         self,
@@ -215,6 +186,10 @@ class HeuristicSelector:
             question_score * self.question_weight +
             story_score * self.story_weight
         )
+        
+        # A clip that ends in the middle of a sentence feels cut off
+        if text.rstrip()[-1:] in ".!?":
+            total_score *= 1.15
         
         # Bonus for clips starting with strong hooks
         first_words = text[:100].lower()

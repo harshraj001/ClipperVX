@@ -1,12 +1,12 @@
 """Caption generation with LLM enhancement."""
 
 import json
-from datetime import datetime
 import re
+from datetime import datetime
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List
 
-from ..transcriber import Transcript, Segment
+from ..transcriber import Transcript, Segment, Word
 from ..clip_selector import ClipCandidate
 from ..config import Config
 from ..utils import get_logger
@@ -79,34 +79,42 @@ class Caption:
     end: float    # Relative to clip start
     text: str
     emphasis_words: List[str] = None
+    words: List[Word] = None  # when each word is said, relative to clip start
     
     def __post_init__(self):
         if self.emphasis_words is None:
             self.emphasis_words = []
+        if self.words is None:
+            self.words = []
 
 
-CAPTION_PROMPT = '''You are a caption timing specialist. Break the following transcript into readable caption segments.
+CAPTION_PROMPT = '''Pick the words that a viewer should notice in the captions of this short video.
 
-TRANSCRIPT SEGMENT (timestamps relative to clip start):
+TRANSCRIPT:
 {segment_text}
 
-CRITICAL RULES:
-1. Use the EXACT WORDS from the transcript - DO NOT paraphrase, summarize, or change any words
-2. Maximum 6 words per caption line
-3. Break at natural speech pauses
-4. Maintain timing alignment within the original start/end times
-5. Cover the ENTIRE transcript - do not skip any words
-6. Mark 1-2 key words per caption for emphasis
+RULES:
+1. Use only words from the transcript, spelled the same way
+2. Pick about one word in ten: numbers, surprising words and the point of each sentence
+3. Never pick filler words such as "the", "and" or "really"
 
-OUTPUT FORMAT (JSON only, no markdown):
-{{
-  "captions": [
-    {{"start": 0.0, "end": 2.5, "text": "Here is the secret", "emphasis_words": ["secret"]}},
-    {{"start": 2.5, "end": 5.0, "text": "nobody tells you", "emphasis_words": []}}
-  ]
-}}
+Return ONLY this JSON, no other text:
+{{"emphasis_words": ["secret", "nobody"]}}'''
 
-Return ONLY the JSON, no other text.'''
+MAX_WORDS = 4
+MAX_LETTERS = 24
+PAUSE = 0.6  # seconds of silence that end a caption
+
+EMPHASIS_WORDS = {
+    "secret", "amazing", "incredible", "never", "always", "best", "worst", "only", "must", "need", "stop",
+    "wait", "look", "watch", "listen", "important", "truth", "real", "actually", "literally", "seriously",
+    "game", "changer", "changed", "everything", "nothing",
+}
+
+
+def plain(word: str) -> str:
+    """A word without punctuation or capitals, for comparing."""
+    return re.sub(r"[^\w']", "", word).lower()
 
 
 class CaptionGenerator:
@@ -139,84 +147,64 @@ class CaptionGenerator:
             logger.warning(f"No segments found for clip {clip.start}-{clip.end}")
             return []
         
+        emphasis = EMPHASIS_WORDS
         if self.use_llm:
             try:
-                return self._generate_llm(segments, clip)
+                emphasis = self._pick_emphasis(segments) or EMPHASIS_WORDS
             except Exception as e:
-                logger.warning(f"LLM caption generation failed: {e}, falling back to basic")
-                return self._generate_basic(segments, clip)
-        else:
-            return self._generate_basic(segments, clip)
-    
-    def _generate_basic(
-        self,
-        segments: List[Segment],
-        clip: ClipCandidate
-    ) -> List[Caption]:
-        """Generate basic captions from transcript segments."""
-        captions = []
-        
+                logger.warning(f"Could not ask the AI which words to stress: {e}, using the built-in list")
+
+        return self._time_captions(self._words_in_clip(segments, clip), clip.end - clip.start, emphasis)
+
+    def _words_in_clip(self, segments: List[Segment], clip: ClipCandidate) -> List[Word]:
+        """Every word said during the clip, with times relative to its start."""
+        words = []
         for segment in segments:
-            # Adjust times to be relative to clip start
-            rel_start = max(0, segment.start - clip.start)
-            rel_end = segment.end - clip.start
-            
-            # Split long text into caption-sized chunks
-            text = segment.text
-            words = text.split()
-            
-            if len(words) <= 6:
-                # Short enough for single caption
-                emphasis = self._find_emphasis_words(text)
-                captions.append(Caption(
-                    start=rel_start,
-                    end=rel_end,
-                    text=self._apply_emphasis(text, emphasis),
-                    emphasis_words=emphasis
-                ))
+            timed = segment.words
+            if not timed:
+                parts = segment.text.split()
+                each = (segment.end - segment.start) / max(1, len(parts))
+                timed = [Word(p, segment.start + i * each, segment.start + (i + 1) * each) for i, p in enumerate(parts)]
+            for word in timed:
+                if word.word.strip() and clip.start <= (word.start + word.end) / 2 < clip.end:
+                    words.append(Word(word.word.strip(), max(0.0, word.start - clip.start), word.end - clip.start))
+        return words
+
+    def _time_captions(self, words: List[Word], length: float, emphasis: set) -> List[Caption]:
+        """Short captions that appear exactly when their words are said."""
+        groups = []
+        for word in words:
+            group = groups[-1] if groups else None
+            if (
+                group is None
+                or len(group) >= MAX_WORDS
+                or sum(len(w.word) + 1 for w in group) + len(word.word) > MAX_LETTERS
+                or word.start - group[-1].end > PAUSE
+                or group[-1].word[-1] in ".!?"
+            ):
+                groups.append([word])
             else:
-                # Split into multiple captions
-                chunk_size = 5
-                duration = rel_end - rel_start
-                time_per_word = duration / len(words) if words else 0
-                
-                for i in range(0, len(words), chunk_size):
-                    chunk_words = words[i:i + chunk_size]
-                    chunk_text = " ".join(chunk_words)
-                    
-                    chunk_start = rel_start + i * time_per_word
-                    chunk_end = min(rel_end, chunk_start + len(chunk_words) * time_per_word)
-                    
-                    emphasis = self._find_emphasis_words(chunk_text)
-                    captions.append(Caption(
-                        start=chunk_start,
-                        end=chunk_end,
-                        text=self._apply_emphasis(chunk_text, emphasis),
-                        emphasis_words=emphasis
-                    ))
-        
+                group.append(word)
+
+        captions = []
+        for i, group in enumerate(groups):
+            following = groups[i + 1][0].start if i + 1 < len(groups) else length
+            # Stay up through a short breath, so the captions do not flicker
+            end = following if following - group[-1].end <= PAUSE else group[-1].end + 0.2
+            shown = [Word(w.word.upper() if plain(w.word) in emphasis else w.word, w.start, w.end) for w in group]
+            captions.append(Caption(
+                start=group[0].start,
+                end=max(group[0].start + 0.1, min(end, length)),
+                text=" ".join(w.word for w in shown),
+                emphasis_words=[w.word for w in shown if plain(w.word) in emphasis],
+                words=shown
+            ))
         return captions
-    
-    def _generate_llm(
-        self,
-        segments: List[Segment],
-        clip: ClipCandidate
-    ) -> List[Caption]:
-        """Generate captions using LLM."""
-        # Format segment text with relative timestamps
-        segment_text = ""
-        for segment in segments:
-            rel_start = max(0, segment.start - clip.start)
-            rel_end = segment.end - clip.start
-            segment_text += f"[{rel_start:.1f}s - {rel_end:.1f}s] {segment.text}\n"
-        
-        prompt = CAPTION_PROMPT.format(segment_text=segment_text.strip())
-        
-        # Call LLM
-        response = self._call_llm(prompt)
-        
-        # Parse response
-        return self._parse_response(response)
+
+    def _pick_emphasis(self, segments: List[Segment]) -> set:
+        """Ask the AI which words to stress. It never changes the words or their times."""
+        text = " ".join(segment.text for segment in segments)
+        return self._parse_response(self._call_llm(CAPTION_PROMPT.format(segment_text=text)))
     
     def _call_llm(self, prompt: str) -> str:
         """Call LLM."""
@@ -305,76 +293,15 @@ class CaptionGenerator:
             
         return result
     
-    def _parse_response(self, response: str) -> List[Caption]:
-        """Parse LLM response."""
-        # Clean response
-        response = response.strip()
-        response = re.sub(r'^```json\s*', '', response)
-        response = re.sub(r'^```\s*', '', response)
-        response = re.sub(r'\s*```$', '', response)
-        
-        # Try to find JSON object in response (for thinking models that include reasoning)
-        json_match = re.search(r'\{[\s\S]*"captions"[\s\S]*\}', response)
-        if json_match:
-            response = json_match.group(0)
-        
+    def _parse_response(self, response: str) -> set:
+        """Read the list of words from the AI's answer. Models that think aloud put other text around it."""
+        found = re.search(r'\{[^{}]*"emphasis_words"[\s\S]*', response or "")
+        if not found:
+            return set()
         try:
-            data = json.loads(response)
+            data = json.loads(_repair_json(found.group(0)))
         except json.JSONDecodeError as e:
-            # Try to repair truncated JSON
-            logger.warning(f"Initial JSON parse failed: {e}, attempting repair...")
-            try:
-                repaired = _repair_json(response)
-                data = json.loads(repaired)
-                logger.info("JSON repair successful")
-            except json.JSONDecodeError as e2:
-                logger.error(f"Failed to parse caption response even after repair: {e2}")
-                return []
-        
-        captions = []
-        for cap in data.get("captions", []):
-            try:
-                captions.append(Caption(
-                    start=float(cap["start"]),
-                    end=float(cap["end"]),
-                    text=str(cap["text"]),
-                    emphasis_words=cap.get("emphasis_words", [])
-                ))
-            except (KeyError, ValueError) as e:
-                logger.warning(f"Invalid caption data: {e}")
-                continue
-        
-        return captions
-    
-    def _find_emphasis_words(self, text: str) -> List[str]:
-        """Find words that should be emphasized."""
-        emphasis_triggers = [
-            "secret", "amazing", "incredible", "never", "always",
-            "best", "worst", "only", "must", "need", "stop",
-            "wait", "look", "watch", "listen", "important",
-            "truth", "real", "actually", "literally", "seriously",
-            "game", "changer", "changed", "everything", "nothing"
-        ]
-        
-        words = text.lower().split()
-        emphasis = []
-        
-        for word in words:
-            clean_word = re.sub(r'[^\w]', '', word)
-            if clean_word in emphasis_triggers:
-                # Find original casing
-                for orig_word in text.split():
-                    if re.sub(r'[^\w]', '', orig_word.lower()) == clean_word:
-                        emphasis.append(orig_word)
-                        break
-        
-        return emphasis[:3]  # Max 3 emphasis words
-    
-    def _apply_emphasis(self, text: str, emphasis_words: List[str]) -> str:
-        """Apply uppercase emphasis to words."""
-        for word in emphasis_words:
-            # Replace with uppercase version
-            pattern = re.compile(re.escape(word), re.IGNORECASE)
-            text = pattern.sub(word.upper(), text, count=1)
-        
-        return text
+            logger.warning(f"The AI's list of words could not be read: {e}")
+            return set()
+        words = data.get("emphasis_words")
+        return {plain(w) for w in words if isinstance(w, str) and plain(w)} if isinstance(words, list) else set()

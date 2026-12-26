@@ -32,6 +32,7 @@ caption_outline_color: "&H00000000"
 caption_outline_width: 4
 caption_shadow_depth: 2
 caption_margin_v: 500
+caption_highlight: true  # light up each word while it is said
 
 # FFmpeg settings
 ffmpeg_preset: "medium"

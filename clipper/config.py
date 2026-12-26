@@ -51,6 +51,7 @@ class CaptionStyle:
     outline_width: int = 4
     shadow_depth: int = 2
     margin_v: int = 400
+    highlight: bool = True  # light up each word while it is said
 
 
 @dataclass
@@ -60,7 +61,7 @@ class Config:
     # Directories
     output_dir: Path = field(default_factory=lambda: Path("./output"))
     temp_dir: Path = field(default_factory=lambda: Path("./temp"))
-    fonts_dir: Path = field(default_factory=lambda: Path("./fonts"))
+    fonts_dir: Path = field(default_factory=lambda: Path(__file__).parent.parent / "fonts")
     
     # Video settings
     target_width: int = 1080

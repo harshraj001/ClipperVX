@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from ..caption_generator import Caption
 from ..config import CaptionStyle
 
+HIGHLIGHT = "&H0000FFFF"  # Yellow (AABBGGRR format)
+
 
 @dataclass
 class ASSStyle:
@@ -50,6 +52,7 @@ class ASSGenerator:
         
         # Build ASS style from config
         self.style = ASSStyle()
+        self.highlight = style.highlight if style else True
         if style:
             self.style.fontname = style.font.replace("-", " ")
             self.style.fontsize = style.fontsize
@@ -106,33 +109,9 @@ PlayResY: {self.height}
             f"{s.margin_l},{s.margin_r},{s.margin_v},{s.encoding}"
         )
         
-        # Create emphasis style (for highlighted words)
-        emphasis_style = ASSStyle(
-            name="Emphasis",
-            fontname=s.fontname,
-            fontsize=int(s.fontsize * 1.1),  # Slightly larger
-            primary_color="&H0000FFFF",  # Yellow
-            outline_color=s.outline_color,
-            outline=s.outline + 1,
-            shadow=s.shadow,
-            margin_v=s.margin_v,
-            bold=1
-        )
-        e = emphasis_style
-        
-        emphasis_line = (
-            f"Style: {e.name},{e.fontname},{e.fontsize},"
-            f"{e.primary_color},{e.secondary_color},{e.outline_color},{e.back_color},"
-            f"{e.bold},{e.italic},{e.underline},{e.strikeout},"
-            f"{e.scale_x},{e.scale_y},{e.spacing},{e.angle},"
-            f"{e.border_style},{e.outline},{e.shadow},{e.alignment},"
-            f"{e.margin_l},{e.margin_r},{e.margin_v},{e.encoding}"
-        )
-        
         return f"""[V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 {style_line}
-{emphasis_line}
 
 """
     
@@ -142,48 +121,35 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         lines.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
         
         for caption in captions:
-            start_time = self._seconds_to_ass_time(caption.start)
-            end_time = self._seconds_to_ass_time(caption.end)
-            
-            # Apply emphasis formatting
-            text = self._format_text_with_emphasis(caption.text, caption.emphasis_words)
-            
-            # Create dialogue line
-            dialogue = f"Dialogue: 0,{start_time},{end_time},Default,,0,0,0,,{text}"
-            lines.append(dialogue)
+            for start, end, text in self._moments(caption):
+                start_time, end_time = self._seconds_to_ass_time(start), self._seconds_to_ass_time(end)
+                if start_time != end_time:
+                    lines.append(f"Dialogue: 0,{start_time},{end_time},Default,,0,0,0,,{text}")
         
         return "\n".join(lines) + "\n"
+
+    def _moments(self, caption: Caption):
+        """One line for each moment of a caption. With highlighting, each word lights up while it is said."""
+        if not self.highlight or not caption.words:
+            stressed = set(caption.emphasis_words)
+            yield caption.start, caption.end, " ".join(self._word(w, w in stressed) for w in caption.text.split())
+            return
+        for i, word in enumerate(caption.words):
+            start = caption.start if i == 0 else word.start
+            end = caption.words[i + 1].start if i + 1 < len(caption.words) else caption.end
+            yield start, end, " ".join(self._word(w.word, w is word) for w in caption.words)
+
+    def _word(self, word: str, lit: bool) -> str:
+        # Braces and backslashes are commands in this format, and captions come from other people's videos
+        safe = word.replace("\\", "/").replace("{", "(").replace("}", ")")
+        return f"{{\\c{HIGHLIGHT}&}}{safe}{{\\r}}" if lit else safe
     
     def _seconds_to_ass_time(self, seconds: float) -> str:
         """Convert seconds to ASS timestamp format (H:MM:SS.CC)."""
         hours = int(seconds // 3600)
         minutes = int((seconds % 3600) // 60)
         secs = seconds % 60
-        centiseconds = int((secs % 1) * 100)
         whole_secs = int(secs)
+        centiseconds = int((secs % 1) * 100)
         
         return f"{hours}:{minutes:02d}:{whole_secs:02d}.{centiseconds:02d}"
-    
-    def _format_text_with_emphasis(self, text: str, emphasis_words: List[str]) -> str:
-        """Format text with ASS emphasis tags."""
-        if not emphasis_words:
-            return text
-        
-        for word in emphasis_words:
-            # Use ASS override tags for emphasis
-            # {\fs80} = larger font, {\c&H0000FFFF&} = yellow color
-            emphasis_tag = r"{\fs80\c&H0000FFFF&}"
-            reset_tag = r"{\r}"
-            
-            # Replace word with emphasized version
-            # Handle both uppercase and original case
-            for variant in [word, word.upper()]:
-                if variant in text:
-                    text = text.replace(
-                        variant,
-                        f"{emphasis_tag}{variant}{reset_tag}",
-                        1  # Only first occurrence
-                    )
-                    break
-        
-        return text

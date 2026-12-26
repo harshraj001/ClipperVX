@@ -1,5 +1,6 @@
 """VTT subtitle parser with word-level timestamps."""
 
+import html
 import re
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -106,31 +107,32 @@ class VTTParser:
         max_end = 0.0
         
         try:
-            for caption in webvtt.read(str(vtt_path)):
-                start = self._timestamp_to_seconds(caption.start)
-                end = self._timestamp_to_seconds(caption.end)
-                text = caption.text.strip()
-                
-                if not text:
-                    continue
-                
-                # Clean up text (remove duplicate lines from YouTube auto-subs)
-                text = self._clean_text(text)
-                
-                # Try to extract word-level timestamps from text
-                words = self._extract_words(text, start, end)
-                
-                # Clean text by removing timing tags
+            cues = list(webvtt.read(str(vtt_path)))
+
+            # YouTube's automatic captions roll: every cue shows the last line again above the new one.
+            # Only new lines count, and most of them carry the time of each word.
+            rolling = any(self.time_pattern.search(cue.raw_text) for cue in cues)
+            shown = []
+            for cue in cues:
+                start = self._timestamp_to_seconds(cue.start)
+                end = self._timestamp_to_seconds(cue.end)
+
+                lines = [line for line in cue.raw_text.split("\n") if self._remove_timing_tags(line)]
+                fresh = [
+                    line for line in lines
+                    if self.time_pattern.search(line) or self._remove_timing_tags(line) not in shown
+                ]
+                shown = [self._remove_timing_tags(line) for line in lines] if rolling else []
+
+                text = self._clean_text("\n".join(fresh))
                 clean_text = self._remove_timing_tags(text)
-                
                 if clean_text:
-                    segment = Segment(
+                    segments.append(Segment(
                         start=start,
                         end=end,
                         text=clean_text,
-                        words=words
-                    )
-                    segments.append(segment)
+                        words=self._extract_words(text, start, end)
+                    ))
                     max_end = max(max_end, end)
         
         except Exception as e:
@@ -168,9 +170,9 @@ class VTTParser:
         """Remove inline timing tags from text."""
         # Remove <HH:MM:SS.mmm> style tags
         text = re.sub(r'<\d{2}:\d{2}:\d{2}\.\d{3}>', '', text)
-        # Remove <c> style tags
-        text = re.sub(r'</?c[^>]*>', '', text)
-        return text.strip()
+        # Remove <c>, <i>, <v Name> and other style tags
+        text = re.sub(r'</?[a-zA-Z][^>]*>', '', text)
+        return html.unescape(text).strip()
     
     def _extract_words(self, text: str, segment_start: float, segment_end: float) -> List[Word]:
         """Extract words with timestamps from text containing timing tags."""
@@ -253,6 +255,7 @@ class VTTParser:
             elif segment.start < last.end - 0.1:
                 # Overlapping but different text - adjust timing
                 segment.start = last.end
+                segment.words = [w for w in segment.words if w.end > segment.start]
                 if segment.start < segment.end:
                     merged.append(segment)
             else:
