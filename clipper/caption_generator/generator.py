@@ -1,6 +1,7 @@
 """Caption generation with LLM enhancement."""
 
 import json
+from datetime import datetime
 import re
 from dataclasses import dataclass
 from typing import List, Optional
@@ -290,7 +291,7 @@ class CaptionGenerator:
             log_dir = self.config.output_dir / ".debug_logs"
             log_dir.mkdir(parents=True, exist_ok=True)
             log_file = log_dir / "llm_calibration.log"
-            with open(log_file, "a") as f:
+            with open(log_file, "a", encoding="utf-8") as f:
                 f.write(f"\n{'='*80}\n")
                 f.write(f"TIMESTAMP: {datetime.now()}\n")
                 f.write(f"TYPE: CAPTION_GENERATION\n")

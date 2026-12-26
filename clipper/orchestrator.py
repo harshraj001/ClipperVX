@@ -1,6 +1,7 @@
 """Main orchestrator for the ClipperVX pipeline."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import List, Optional, Callable
@@ -333,7 +334,9 @@ class ClipperOrchestrator:
         min_length = min_length or self.config.min_clip_length
         max_length = max_length or self.config.max_clip_length
         
-        video_id = video_path.stem.replace(' ', '_')[:20]
+        # Each upload has a folder of its own, so two videos with one name do not overwrite each other
+        parent = video_path.parent.name
+        video_id = parent if parent.startswith("local_") else re.sub(r"[^\w-]+", "_", video_path.stem)[:40] or "video"
         
         result = ProcessResult(
             source_url=str(video_path),

@@ -104,17 +104,22 @@ python -m clipper.cli gui
 
 Then open http://localhost:5000 in your browser.
 
+Only your own computer can open the page. To use it from another device, set a password first. The user name can be anything:
+
+```bash
+CLIPPER_PASSWORD="choose-one" python -m clipper.cli gui --host 0.0.0.0
+```
+
+Behind a proxy with its own name, also set `CLIPPER_ALLOWED_HOSTS="clips.example.com"`, or a password.
+
 #### Command Line
 
 ```bash
 # Process a YouTube video
-python -m clipper.cli process "https://youtube.com/watch?v=VIDEO_ID"
+python -m clipper.cli run --url "https://youtube.com/watch?v=VIDEO_ID"
 
-# Process with options
-python -m clipper.cli process "URL" --clips 5 --min-length 15 --max-length 45
-
-# Process a local file
-python -m clipper.cli local video.mp4 --clips 3
+# See every option
+python -m clipper.cli run --help
 ```
 
 ## 📺 YouTube Automation
