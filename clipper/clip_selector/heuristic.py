@@ -187,8 +187,10 @@ class HeuristicSelector:
             story_score * self.story_weight
         )
         
-        # A clip that ends in the middle of a sentence feels cut off
-        if text.rstrip()[-1:] in ".!?":
+        # A clip that starts or ends in the middle of a sentence feels cut off
+        if text.rstrip()[-1:] in tuple(".!?"):
+            total_score *= 1.15
+        if not text.lstrip()[:1].islower():
             total_score *= 1.15
         
         # Bonus for clips starting with strong hooks

@@ -201,3 +201,9 @@ def test_a_graphics_card_without_its_libraries_falls_back_to_the_processor(tmp_p
     monkeypatch.setattr(whisper, "_load_model", load)
     assert [s.text for s in whisper.transcribe(tmp_path).segments] == ["hello"]
     assert used == ["auto", "cpu"]
+
+
+def test_a_clip_starts_at_the_beginning_of_a_sentence():
+    lines = ["and that was the end", "of the first long story.", "Then we had the start", "of the other long story."]
+    transcript = Transcript([Segment(i * 5, i * 5 + 5, text) for i, text in enumerate(lines)], 20)
+    assert HeuristicSelector(10, 10).select(transcript, 1)[0].start == 10

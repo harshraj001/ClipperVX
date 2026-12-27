@@ -294,7 +294,7 @@ class ClipperOrchestrator:
         # Log metadata check
         if clips:
             c = clips[0]
-            logger.info(f"Clip metadata check - Title: '{c.title}', Desc: '{(c.description or "")[:20]}...', Tags: {c.hashtags}")
+            logger.info(f"Clip metadata check - Title: '{c.title}', Desc: '{str(c.description)[:20]}...', Tags: {c.hashtags}")
             
         return clips
     
