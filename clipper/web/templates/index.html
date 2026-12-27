@@ -3,41 +3,64 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ClipperVX - YouTube to Shorts/Reels</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ClipperVX</title>
+    <meta name="color-scheme" content="dark light">
+    <link rel="icon"
+        href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a1a1a'/%3E%3Cpath d='M10 8L22 16L10 24V8Z' fill='%23ff4f00'/%3E%3C/svg%3E">
+    <script>
+        // Before the first paint, so a light page never flashes dark
+        try { document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark'; } catch (e) { }
+    </script>
     <link rel="stylesheet" href="/static/css/crystalline.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-        rel="stylesheet">
+    <!-- The page must open at once without internet too, so these fonts never hold it up -->
+    <link rel="stylesheet" media="print" onload="this.media='all'"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 </head>
 
 <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+        <symbol id="i-youtube" viewBox="0 0 24 24">
+            <path fill="currentColor"
+                d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19 31.7 31.7 0 0 0 0 12a31.7 31.7 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.84.55 9.38.55 9.38.55s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14A31.7 31.7 0 0 0 24 12a31.7 31.7 0 0 0-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
+        </symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+        </symbol>
+        <symbol id="i-close" viewBox="0 0 24 24">
+            <path d="M18 6L6 18M6 6l12 12" />
+        </symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24">
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24">
+            <path d="M20 6L9 17l-5-5" />
+        </symbol>
+    </svg>
+
     <div class="app-container">
-        <!-- Header -->
         <header class="app-header">
-            <div class="logo">
-                <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+            <h1 class="logo">
+                <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
                     <rect width="32" height="32" rx="8" fill="currentColor" fill-opacity="0.1" />
                     <path d="M10 8L22 16L10 24V8Z" fill="var(--accent)" />
                 </svg>
                 <span class="logo-text">ClipperVX</span>
-            </div>
+            </h1>
             <div class="header-actions">
-                <button class="btn-icon" id="theme-toggle" title="Toggle theme">
-                    <svg class="icon-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        stroke-width="2">
+                <button type="button" class="btn-icon" id="theme-toggle" aria-label="Switch between light and dark">
+                    <svg class="icon-sun" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
                         <circle cx="12" cy="12" r="5" />
                         <path
                             d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
                     </svg>
-                    <svg class="icon-moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        stroke-width="2">
+                    <svg class="icon-moon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
                     </svg>
                 </button>
-                <button class="btn-icon" id="settings-btn" title="Settings">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <button type="button" class="btn-icon" id="settings-btn" aria-label="Settings">
+                    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
                         <circle cx="12" cy="12" r="3" />
                         <path
                             d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -46,308 +69,277 @@
             </div>
         </header>
 
-        <!-- Main Content -->
         <main class="main-content">
-            <!-- Source Selection Tabs -->
-            <section class="source-tabs card">
-                <div class="tabs">
-                    <button class="tab active" data-tab="youtube">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                            <path
-                                d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19 31.7 31.7 0 0 0 0 12a31.7 31.7 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.84.55 9.38.55 9.38.55s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14A31.7 31.7 0 0 0 24 12a31.7 31.7 0 0 0-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-                        </svg>
-                        YouTube URL
-                    </button>
-                    <button class="tab" data-tab="local">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
-                        </svg>
-                        Local File
-                    </button>
-                </div>
-
-                <!-- YouTube Input -->
-                <div class="tab-content active" id="youtube-tab">
-                    <div class="input-group">
-                        <input type="text" id="url-input" class="url-input" placeholder="Paste YouTube URL here...">
-                        <button class="btn-primary" id="fetch-btn">
-                            <span>Fetch</span>
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                stroke-width="2">
-                                <path d="M5 12h14M12 5l7 7-7 7" />
-                            </svg>
+            <!-- 1. Pick a video -->
+            <section id="source-section" aria-labelledby="source-title">
+                <h2 class="intro" id="source-title">Pick a long video. Get short vertical clips with captions.</h2>
+                <div class="source-tabs card">
+                    <div class="tabs" role="tablist" aria-label="Where the video comes from">
+                        <button type="button" class="tab active" role="tab" id="tab-youtube" data-tab="youtube"
+                            aria-controls="youtube-tab" aria-selected="true">
+                            <svg width="18" height="18" aria-hidden="true"><use href="#i-youtube" /></svg>
+                            YouTube link
+                        </button>
+                        <button type="button" class="tab" role="tab" id="tab-local" data-tab="local"
+                            aria-controls="local-tab" aria-selected="false" tabindex="-1">
+                            <svg width="18" height="18" aria-hidden="true"><use href="#i-upload" /></svg>
+                            Video file
                         </button>
                     </div>
-                </div>
 
-                <!-- Local File Upload -->
-                <div class="tab-content" id="local-tab">
-                    <div class="upload-zone" id="upload-zone">
-                        <input type="file" id="file-input" accept="video/*" hidden>
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="1.5">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
-                        </svg>
-                        <p>Drag & drop video file here</p>
-                        <span>or click to browse</span>
+                    <div class="tab-content active" id="youtube-tab" role="tabpanel" aria-labelledby="tab-youtube">
+                        <form class="input-group" id="url-form" novalidate>
+                            <input type="url" inputmode="url" id="url-input" class="url-input" autocomplete="off"
+                                spellcheck="false" aria-label="YouTube link" aria-describedby="url-error"
+                                placeholder="https://www.youtube.com/watch?v=...">
+                            <button class="btn-primary" id="fetch-btn">Get video</button>
+                        </form>
+                        <p class="wait-note" id="url-status" role="status"></p>
+                        <p class="form-error hidden" id="url-error" role="alert"></p>
                     </div>
-                    <div class="upload-progress hidden" id="upload-progress">
-                        <div class="progress-bar">
-                            <div class="progress-fill" id="upload-fill"></div>
+
+                    <div class="tab-content" id="local-tab" role="tabpanel" aria-labelledby="tab-local">
+                        <label class="upload-zone" id="upload-zone">
+                            <input type="file" id="file-input" class="visually-hidden"
+                                accept="video/*,.mp4,.mkv,.mov,.webm,.avi,.m4v" aria-describedby="upload-error">
+                            <svg width="40" height="40" aria-hidden="true"><use href="#i-upload" /></svg>
+                            <strong>Choose a video, or drop one here</strong>
+                            <span>MP4, MKV, MOV, WebM, AVI or M4V, up to 2 GB</span>
+                        </label>
+                        <div class="upload-progress hidden" id="upload-progress">
+                            <div class="progress-line">
+                                <span id="upload-status" role="status">Copying the video</span>
+                                <button type="button" class="btn-secondary btn-small" id="upload-cancel">Cancel</button>
+                            </div>
+                            <div class="progress-bar" id="upload-bar" role="progressbar" aria-label="Upload"
+                                aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                                <div class="progress-fill" id="upload-fill"></div>
+                            </div>
                         </div>
-                        <span id="upload-status">Uploading...</span>
+                        <p class="form-error hidden" id="upload-error" role="alert"></p>
                     </div>
                 </div>
             </section>
 
-            <!-- Video Info Section -->
-            <section class="video-info card hidden" id="video-info">
-                <div class="video-preview">
-                    <img id="video-thumbnail" src="" alt="Video thumbnail">
-                    <div class="video-duration" id="video-duration">0:00</div>
+            <!-- The chosen video, shown while it is set up and while it is worked on -->
+            <section class="video-info card hidden" id="video-info" aria-labelledby="video-title">
+                <div class="video-preview" id="video-preview">
+                    <img id="video-thumbnail" alt="">
+                    <div class="video-duration" id="video-duration"></div>
                 </div>
                 <div class="video-details">
-                    <h2 id="video-title">Video Title</h2>
-                    <div class="video-meta">
-                        <span class="video-id" id="video-id-display">ID: ---</span>
-                        <span class="video-source" id="video-source"></span>
-                    </div>
+                    <h2 id="video-title" tabindex="-1"></h2>
+                    <p class="video-meta" id="video-source"></p>
                 </div>
+                <button type="button" class="btn-secondary" id="change-video-btn">Change video</button>
             </section>
 
-            <!-- Options Section -->
-            <section class="options-section card hidden" id="options-section">
-                <h3 class="section-title">OPTIONS</h3>
-                <div class="bento-grid">
-                    <div class="option-card" id="quality-option">
-                        <label class="option-label">Quality</label>
-                        <select id="quality-select" class="select-input">
-                            <option value="best">Best Available</option>
-                        </select>
-                    </div>
-                    <div class="option-card">
-                        <label class="option-label">Clips</label>
-                        <input type="number" id="clips-count" class="number-input" value="3" min="1" max="10">
-                    </div>
-                    <div class="option-card">
-                        <label class="option-label">Min Length</label>
-                        <input type="number" id="min-length" class="number-input" value="15" min="5" max="60">
-                        <span class="unit">sec</span>
-                    </div>
-                    <div class="option-card">
-                        <label class="option-label">Max Length</label>
-                        <input type="number" id="max-length" class="number-input" value="60" min="15" max="120">
-                        <span class="unit">sec</span>
-                    </div>
-                    <div class="option-card" style="grid-column: span 2;">
-                        <label class="option-label">Caption Font</label>
-                        <select id="font-select" class="select-input">
-                            <option value="Komika Axis">Komika Axis</option>
-                        </select>
-                        <div class="font-preview" id="font-preview">
-                            <span style="font-size: 24px;">SAMPLE TEXT Preview</span>
+            <!-- 2. Choose how the clips should be -->
+            <section class="options-section card hidden" id="options-section" aria-label="Options">
+                <form id="options-form" class="options-layout">
+                    <div class="options-fields">
+                        <div class="field-row">
+                            <div class="field">
+                                <label for="clips-count">Clips</label>
+                                <input type="number" id="clips-count" class="number-input" value="3" min="1" max="10"
+                                    required inputmode="numeric">
+                            </div>
+                            <div class="field">
+                                <label for="min-length">Shortest, sec</label>
+                                <input type="number" id="min-length" class="number-input" value="15" min="5" max="180"
+                                    required inputmode="numeric">
+                            </div>
+                            <div class="field">
+                                <label for="max-length">Longest, sec</label>
+                                <input type="number" id="max-length" class="number-input" value="60" min="5" max="180"
+                                    required inputmode="numeric">
+                            </div>
                         </div>
+                        <div class="field" id="quality-option">
+                            <label for="quality-select">Download quality</label>
+                            <select id="quality-select" class="select-input">
+                                <option value="best">Best available</option>
+                            </select>
+                        </div>
+                        <fieldset class="field">
+                            <legend>Caption font</legend>
+                            <div class="font-list" id="font-list"></div>
+                        </fieldset>
+                        <div class="picker-note">
+                            <p id="picker-note"></p>
+                            <button type="button" class="btn-link" id="picker-change">Change</button>
+                        </div>
+                        <button class="btn-primary btn-large" id="process-btn">Make clips</button>
+                        <p class="form-error hidden" id="options-error" role="alert"></p>
                     </div>
-                </div>
-                <button class="btn-primary btn-large" id="process-btn">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polygon points="5 3 19 12 5 21 5 3" />
-                    </svg>
-                    <span>Generate Clips</span>
-                </button>
+                    <figure class="frame-preview" aria-hidden="true">
+                        <div class="frame" id="frame">
+                            <img class="frame-back" id="frame-back" alt="">
+                            <img class="frame-front" id="frame-front" alt="">
+                            <p class="frame-caption" id="frame-caption"
+                                style="--size: {{ caption.fontsize }}; --bottom: {{ caption.margin_v }}"><span>Each</span> <span>word</span>
+                                <span>lights</span> <span>up</span></p>
+                        </div>
+                    </figure>
+                </form>
             </section>
 
-            <!-- Progress Section -->
-            <section class="progress-section card hidden" id="progress-section">
-                <div class="section-header">
-                    <h3 class="section-title">PROCESSING</h3>
-                    <button class="btn-danger" id="stop-btn" style="padding: 0.5rem 1rem;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                            <rect x="6" y="6" width="12" height="12" rx="2" />
-                        </svg>
-                        <span>Stop</span>
-                    </button>
+            <!-- 3. Working, stopped or failed -->
+            <section class="progress-section card hidden" id="progress-section" aria-label="Progress">
+                <div class="progress-line">
+                    <h3 class="progress-stage" id="progress-stage" role="status" tabindex="-1">Starting</h3>
+                    <button type="button" class="btn-secondary btn-small" id="stop-btn">Stop</button>
                 </div>
-                <div class="progress-container">
-                    <div class="progress-stage" id="progress-stage">Initializing...</div>
-                    <div class="progress-bar">
-                        <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+                <div id="progress-running">
+                    <div class="progress-bar" id="progress-bar" role="progressbar" aria-label="Clips"
+                        aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                        <div class="progress-fill" id="progress-fill"></div>
                     </div>
-                    <div class="progress-percent" id="progress-percent">0%</div>
+                    <div class="progress-line progress-numbers">
+                        <span id="progress-elapsed"></span>
+                        <span id="progress-percent">0%</span>
+                    </div>
+                    <p class="progress-hint" id="progress-hint"></p>
                 </div>
-                <div class="progress-log" id="progress-log"></div>
+                <div id="progress-failed" class="hidden">
+                    <p class="failed-reason" id="failed-reason"></p>
+                    <div class="button-row">
+                        <button type="button" class="btn-primary" id="retry-btn">Try again</button>
+                        <button type="button" class="btn-secondary" id="failed-new-btn">New video</button>
+                    </div>
+                </div>
             </section>
 
-            <!-- Results Section -->
-            <section class="results-section card hidden" id="results-section">
-                <div class="section-header"
-                    style="justify-content: space-between; display: flex; align-items: center; margin-bottom: 20px;">
-                    <h3 class="section-title" style="margin-bottom: 0;">GENERATED CLIPS</h3>
-                    <button class="btn-secondary" id="post-all-youtube-btn"
-                        style="display: none; align-items: center; gap: 6px;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                            <path
-                                d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19 31.7 31.7 0 0 0 0 12a31.7 31.7 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.84.55 9.38.55 9.38.55s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14A31.7 31.7 0 0 0 24 12a31.7 31.7 0 0 0-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-                        </svg>
-                        Post All (Scheduled)
-                    </button>
+            <!-- 4. The clips -->
+            <section class="results-section hidden" id="results-section" aria-labelledby="results-title">
+                <div class="results-header">
+                    <div>
+                        <h2 id="results-title" tabindex="-1"></h2>
+                        <p class="video-meta" id="results-source"></p>
+                    </div>
+                    <div class="button-row">
+                        <button type="button" class="btn-secondary hidden" id="post-all-youtube-btn">Schedule all on
+                            YouTube</button>
+                        <button type="button" class="btn-secondary" id="again-btn">Change options</button>
+                        <button type="button" class="btn-secondary" id="new-btn">New video</button>
+                    </div>
                 </div>
+                <ul class="notes hidden" id="results-notes"></ul>
                 <div class="clips-grid" id="clips-grid"></div>
             </section>
 
-            <!-- Job History Section -->
-            <section class="history-section card hidden" id="history-section">
+            <section class="history-section hidden" id="history-section" aria-labelledby="history-title">
                 <div class="section-header">
-                    <h3 class="section-title">JOB HISTORY</h3>
-                    <button class="btn-secondary" id="clear-history-btn"
-                        style="padding: 0.25rem 0.75rem; font-size: 0.8rem; opacity: 0.8;">Clear History</button>
+                    <h2 class="section-title" id="history-title">Earlier</h2>
+                    <button type="button" class="btn-link" id="clear-history-btn">Clear list</button>
                 </div>
-                <div class="history-list" id="history-list"></div>
+                <ul class="history-list" id="history-list"></ul>
+                <button type="button" class="btn-link hidden" id="history-more"></button>
             </section>
         </main>
+    </div>
 
-        <!-- Settings Modal -->
-        <div class="modal-overlay hidden" id="settings-modal">
-            <div class="modal card">
-                <div class="modal-header">
-                    <h3>Settings</h3>
-                    <button class="btn-icon modal-close" id="settings-close">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2">
-                            <path d="M18 6L6 18M6 6l12 12" />
-                        </svg>
-                    </button>
+    <dialog class="modal" id="settings-modal" aria-labelledby="settings-title">
+        <form class="modal-inner" id="settings-form">
+            <div class="modal-header">
+                <h2 id="settings-title">Settings</h2>
+                <button type="button" class="btn-icon" data-close aria-label="Close">
+                    <svg width="20" height="20" aria-hidden="true"><use href="#i-close" /></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="field">
+                    <label for="llm-provider">Who picks the moments</label>
+                    <select id="llm-provider" class="select-input">
+                        <option value="none">Built-in rules, no AI</option>
+                        <option value="gemini">Google Gemini, with your key</option>
+                        <option value="openai">OpenAI, with your key</option>
+                        <option value="antigravity">Antigravity, with a Google account</option>
+                    </select>
+                    <p class="setting-hint" id="provider-hint"></p>
                 </div>
-                <div class="modal-body">
-                    <div class="setting-group">
-                        <label class="setting-label">LLM PROVIDER</label>
-                        <select id="llm-provider" class="select-input">
-                            <option value="antigravity">Antigravity (Claude/Gemini)</option>
-                            <option value="gemini">Google Gemini</option>
-                            <option value="openai">OpenAI</option>
-                            <option value="none">Heuristic Only (No AI)</option>
-                        </select>
-                        <p class="setting-hint" id="provider-hint">Free access to Claude & Gemini via Google OAuth</p>
-                    </div>
-                    <div class="setting-group" id="antigravity-auth-group">
-                        <label class="setting-label">ANTIGRAVITY AUTH</label>
-                        <button class="btn-secondary" id="antigravity-auth-btn" style="width: 100%;">
-                            <span id="auth-btn-text">Authenticate with Google</span>
-                        </button>
-                        <p class="setting-hint" id="auth-status">Not authenticated</p>
-                    </div>
-                    <div class="setting-group">
-                        <label class="setting-label">YOUTUBE INTEGRATION</label>
-                        <button class="btn-secondary" id="youtube-auth-btn" style="width: 100%;">
-                            <span id="youtube-auth-text">Connect YouTube Account</span>
-                        </button>
-                        <p class="setting-hint" id="youtube-auth-status">Link your channel to post clips directly</p>
-                    </div>
-                    <div class="setting-group" id="model-group">
-                        <label class="setting-label">MODEL</label>
-                        <select id="llm-model" class="select-input">
-                            <option value="claude-sonnet-4-5-thinking">Claude Sonnet 4.5 (Thinking)</option>
-                        </select>
-                    </div>
-                    <div class="setting-group" id="gemini-key-group" style="display: none;">
-                        <label class="setting-label">GEMINI API KEY</label>
-                        <input type="password" id="gemini-key" class="text-input"
-                            placeholder="Enter your Gemini API key">
-                        <p class="setting-hint">Required for Google Gemini</p>
-                    </div>
-                    <div class="setting-group" id="openai-key-group" style="display: none;">
-                        <label class="setting-label">OPENAI API KEY</label>
-                        <input type="password" id="openai-key" class="text-input"
-                            placeholder="Enter your OpenAI API key">
-                        <p class="setting-hint">Required for OpenAI</p>
-                    </div>
+                <div class="field" id="gemini-key-group">
+                    <label for="gemini-key">Gemini key</label>
+                    <input type="password" id="gemini-key" class="text-input" autocomplete="off"
+                        aria-describedby="gemini-hint">
+                    <p class="setting-hint" id="gemini-hint">Kept in this browser. <a
+                            href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a key</a></p>
                 </div>
-                <div class="modal-footer">
-                    <button class="btn-secondary" id="settings-cancel">Cancel</button>
-                    <button class="btn-primary" id="settings-save">Save Settings</button>
+                <div class="field" id="openai-key-group">
+                    <label for="openai-key">OpenAI key</label>
+                    <input type="password" id="openai-key" class="text-input" autocomplete="off"
+                        aria-describedby="openai-hint">
+                    <p class="setting-hint" id="openai-hint">Kept in this browser. <a
+                            href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">Get a key</a></p>
+                </div>
+                <div class="field" id="antigravity-auth-group">
+                    <span class="field-name">Google account</span>
+                    <button type="button" class="btn-secondary btn-wide" id="antigravity-auth-btn">Sign in with
+                        Google</button>
+                    <p class="setting-hint" id="auth-status" role="status"></p>
+                </div>
+                <div class="field" id="model-group">
+                    <label for="llm-model">Model</label>
+                    <select id="llm-model" class="select-input"></select>
+                </div>
+                <div class="field field-apart">
+                    <span class="field-name">YouTube channel</span>
+                    <button type="button" class="btn-secondary btn-wide" id="youtube-auth-btn">Connect YouTube</button>
+                    <p class="setting-hint" id="youtube-auth-status" role="status"></p>
                 </div>
             </div>
-        </div>
+            <div class="modal-footer">
+                <button type="button" class="btn-secondary" data-close>Cancel</button>
+                <button class="btn-primary" id="settings-save">Save</button>
+            </div>
+        </form>
+    </dialog>
 
-        <!-- Clip Details Modal -->
-        <div class="modal-overlay hidden" id="details-modal">
-            <div class="modal card" style="max-width: 600px;">
-                <div class="modal-header">
-                    <h3>Clip Details & Metadata</h3>
-                    <button class="btn-icon modal-close" id="details-close">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2">
-                            <path d="M18 6L6 18M6 6l12 12" />
-                        </svg>
-                    </button>
-                </div>
-                <div class="modal-body">
-                    <div class="setting-group">
-                        <label class="setting-label">VIRAL TITLE</label>
-                        <div class="copy-input-group" style="display: flex; gap: 10px;">
-                            <input type="text" id="clip-title" class="text-input" readonly
-                                style="flex: 1; min-width: 0;">
-                            <button class="btn-secondary" id="copy-title-btn" title="Copy Title"
-                                style="padding: 0 10px; display: flex; align-items: center; justify-content: center;">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                    stroke-width="2">
-                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                                </svg>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="setting-group">
-                        <label class="setting-label">DESCRIPTION</label>
-                        <div class="copy-input-group" style="display: flex; gap: 10px; align-items: flex-start;">
-                            <textarea id="clip-description" class="text-input" readonly
-                                style="flex: 1; min-height: 100px; resize: vertical; min-width: 0;"></textarea>
-                            <button class="btn-secondary" id="copy-description-btn" title="Copy Description"
-                                style="height: 40px; padding: 0 10px; display: flex; align-items: center; justify-content: center;">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                    stroke-width="2">
-                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                                </svg>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="setting-group">
-                        <label class="setting-label">HASHTAGS</label>
-                        <div class="copy-input-group" style="display: flex; gap: 10px;">
-                            <input type="text" id="clip-hashtags" class="text-input" readonly
-                                style="flex: 1; min-width: 0;">
-                            <button class="btn-secondary" id="copy-hashtags-btn" title="Copy Hashtags"
-                                style="padding: 0 10px; display: flex; align-items: center; justify-content: center;">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                    stroke-width="2">
-                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                                </svg>
-                            </button>
-                        </div>
+    <dialog class="modal" id="details-modal" aria-labelledby="details-title">
+        <div class="modal-inner">
+            <div class="modal-header">
+                <h2 id="details-title">Text for the post</h2>
+                <button type="button" class="btn-icon" data-close aria-label="Close">
+                    <svg width="20" height="20" aria-hidden="true"><use href="#i-close" /></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="field" data-detail="title">
+                    <label for="clip-title">Title</label>
+                    <div class="copy-group">
+                        <input type="text" id="clip-title" class="text-input" readonly>
+                        <button type="button" class="btn-icon" data-copy="clip-title" aria-label="Copy the title">
+                            <svg width="16" height="16" aria-hidden="true"><use href="#i-copy" /></svg>
+                        </button>
                     </div>
                 </div>
-                <div class="modal-footer" style="flex-direction: column; gap: 10px;">
-                    <button class="btn-secondary" id="youtube-post-btn"
-                        style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                            <path
-                                d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19 31.7 31.7 0 0 0 0 12a31.7 31.7 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.84.55 9.38.55 9.38.55s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14A31.7 31.7 0 0 0 24 12a31.7 31.7 0 0 0-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-                        </svg>
-                        Post to YouTube
-                    </button>
-                    <button class="btn-primary" id="details-close-btn" style="width: 100%;">Close</button>
+                <div class="field" data-detail="description">
+                    <label for="clip-description">Description</label>
+                    <div class="copy-group">
+                        <textarea id="clip-description" class="text-input" rows="5" readonly></textarea>
+                        <button type="button" class="btn-icon" data-copy="clip-description"
+                            aria-label="Copy the description">
+                            <svg width="16" height="16" aria-hidden="true"><use href="#i-copy" /></svg>
+                        </button>
+                    </div>
                 </div>
+                <div class="field" data-detail="hashtags">
+                    <label for="clip-hashtags">Hashtags</label>
+                    <div class="copy-group">
+                        <textarea id="clip-hashtags" class="text-input" rows="2" readonly></textarea>
+                        <button type="button" class="btn-icon" data-copy="clip-hashtags" aria-label="Copy the hashtags">
+                            <svg width="16" height="16" aria-hidden="true"><use href="#i-copy" /></svg>
+                        </button>
+                    </div>
+                </div>
+                <p class="setting-hint" id="copy-status" role="status"></p>
             </div>
         </div>
+    </dialog>
 
-        <!-- Connection Status -->
-        <div class="connection-status" id="connection-status">
-            <span class="status-dot"></span>
-            <span class="status-text">Connecting...</span>
-        </div>
+    <div class="connection-status hidden" id="connection-status" role="status">
+        <span class="status-dot"></span>
+        <span>ClipperVX is not answering. Trying again.</span>
     </div>
 
     <script src="/static/js/app.js"></script>

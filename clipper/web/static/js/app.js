@@ -1,1094 +1,929 @@
-// ClipperVX Web App - Polling version
+// The ClipperVX page. One screen at a time: pick a video, set it up, watch it work, take the clips.
 (function () {
     'use strict';
 
-    // State
-    const state = {
-        videoInfo: null,
-        jobId: null,
-        localPath: null,
-        isLocalFile: false,
-        pollingInterval: null,
-        antigravityAuth: false,
-        settings: {
-            geminiKey: localStorage.getItem('gemini_key') || '',
-            openaiKey: localStorage.getItem('openai_key') || '',
-            llmProvider: localStorage.getItem('llm_provider') || 'antigravity',
-            llmModel: localStorage.getItem('llm_model') || 'claude-sonnet-4-5-thinking'
+    const $ = (id) => document.getElementById(id);
+    const VIDEO_ENDINGS = ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v'];
+    const MAX_UPLOAD = 2 * 1024 ** 3;
+    const HISTORY_SHOWN = 5;
+    const PROVIDER_NAMES = { gemini: 'Google Gemini', openai: 'OpenAI', antigravity: 'Antigravity' };
+
+    // Saved between visits. A browser can refuse storage, and the page has to work anyway.
+    const saved = {
+        get(key, usual = '') {
+            try { return localStorage.getItem(key) ?? usual; } catch { return usual; }
         },
+        set(key, value) {
+            try { localStorage.setItem(key, value); } catch { /* not kept, that is all */ }
+        }
+    };
+
+    // Saved until the tab is closed, so a reload comes back to the same place
+    const here = {
+        get() {
+            try { return JSON.parse(sessionStorage.getItem('clipper_here')) || {}; } catch { return {}; }
+        },
+        set(place) {
+            try { sessionStorage.setItem('clipper_here', JSON.stringify(place)); } catch { /* not kept */ }
+        }
+    };
+
+    const state = {
+        video: null,      // { isLocal, url, path, video_id, title, duration, thumbnail, formats }
+        screen: 'pick',
+        jobId: null,      // the job on screen
+        pollTimer: null,
+        upload: null,
+        captionTimer: null,
+        antigravityAuth: false,
         youtubeAuth: false,
-        youtubeChannel: null
+        youtubeChannel: null,
+        settings: {
+            geminiKey: saved.get('gemini_key'),
+            openaiKey: saved.get('openai_key'),
+            llmProvider: saved.get('llm_provider', 'antigravity'),
+            llmModel: saved.get('llm_model', 'claude-sonnet-4-5-thinking')
+        }
     };
-
-    // Elements
-    const $ = (sel) => document.querySelector(sel);
-    const $$ = (sel) => document.querySelectorAll(sel);
-
-    const elements = {
-        tabs: $$('.tab'),
-        tabContents: $$('.tab-content'),
-        urlInput: $('#url-input'),
-        fetchBtn: $('#fetch-btn'),
-        uploadZone: $('#upload-zone'),
-        fileInput: $('#file-input'),
-        uploadProgress: $('#upload-progress'),
-        uploadFill: $('#upload-fill'),
-        uploadStatus: $('#upload-status'),
-        videoInfo: $('#video-info'),
-        videoThumbnail: $('#video-thumbnail'),
-        videoTitle: $('#video-title'),
-        videoDuration: $('#video-duration'),
-        videoIdDisplay: $('#video-id-display'),
-        videoSource: $('#video-source'),
-        optionsSection: $('#options-section'),
-        qualityOption: $('#quality-option'),
-        qualitySelect: $('#quality-select'),
-        clipsCount: $('#clips-count'),
-        minLength: $('#min-length'),
-        maxLength: $('#max-length'),
-        fontSelect: $('#font-select'),
-        fontPreview: $('#font-preview'),
-        processBtn: $('#process-btn'),
-        progressSection: $('#progress-section'),
-        progressStage: $('#progress-stage'),
-        progressFill: $('#progress-fill'),
-        progressPercent: $('#progress-percent'),
-        progressLog: $('#progress-log'),
-        stopBtn: $('#stop-btn'),
-        resultsSection: $('#results-section'),
-        clipsGrid: $('#clips-grid'),
-        historySection: $('#history-section'),
-        historyList: $('#history-list'),
-        clearHistoryBtn: $('#clear-history-btn'),
-        themeToggle: $('#theme-toggle'),
-        settingsBtn: $('#settings-btn'),
-        settingsModal: $('#settings-modal'),
-        settingsClose: $('#settings-close'),
-        settingsCancel: $('#settings-cancel'),
-        settingsSave: $('#settings-save'),
-        geminiKey: $('#gemini-key'),
-        openaiKey: $('#openai-key'),
-        llmProvider: $('#llm-provider'),
-        llmModel: $('#llm-model'),
-        modelGroup: $('#model-group'),
-        geminiKeyGroup: $('#gemini-key-group'),
-        openaiKeyGroup: $('#openai-key-group'),
-        antigravityAuthGroup: $('#antigravity-auth-group'),
-        antigravityAuthBtn: $('#antigravity-auth-btn'),
-        authStatus: $('#auth-status'),
-        providerHint: $('#provider-hint'),
-        connectionStatus: $('#connection-status'),
-        detailsModal: $('#details-modal'),
-        detailsClose: $('#details-close'),
-        detailsCloseBtn: $('#details-close-btn'),
-        clipTitle: $('#clip-title'),
-        clipDescription: $('#clip-description'),
-        clipHashtags: $('#clip-hashtags'),
-        copyTitleBtn: $('#copy-title-btn'),
-        copyDescriptionBtn: $('#copy-description-btn'),
-        copyHashtagsBtn: $('#copy-hashtags-btn'),
-        youtubeAuthBtn: $('#youtube-auth-btn'),
-        youtubeAuthStatus: $('#youtube-auth-status'),
-        postAllYoutubeBtn: $('#post-all-youtube-btn'),
-        youtubePostBtn: $('#youtube-post-btn')
-    };
-
-    // Initialize
-    function init() {
-        const savedTheme = localStorage.getItem('theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', savedTheme);
-
-        elements.geminiKey.value = state.settings.geminiKey;
-        elements.openaiKey.value = state.settings.openaiKey;
-        elements.llmProvider.value = state.settings.llmProvider;
-
-        // Update connection status
-        updateConnectionStatus('connected');
-
-        // Check Antigravity auth status
-        checkAntigravityAuth();
-
-        // Load models for selected provider
-        loadModels(state.settings.llmProvider);
-        updateProviderUI(state.settings.llmProvider);
-
-        // Load available fonts
-        loadFonts();
-
-        // Load job history
-        loadJobHistory();
-
-        // Event listeners
-        elements.tabs.forEach(tab => {
-            tab.addEventListener('click', () => switchTab(tab.dataset.tab));
-        });
-
-        elements.fetchBtn.addEventListener('click', fetchVideoInfo);
-        elements.urlInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') fetchVideoInfo();
-        });
-
-        elements.uploadZone.addEventListener('click', () => elements.fileInput.click());
-        elements.fileInput.addEventListener('change', handleFileSelect);
-        elements.uploadZone.addEventListener('dragover', handleDragOver);
-        elements.uploadZone.addEventListener('dragleave', handleDragLeave);
-        elements.uploadZone.addEventListener('drop', handleDrop);
-
-        elements.processBtn.addEventListener('click', startProcessing);
-        elements.themeToggle.addEventListener('click', toggleTheme);
-        elements.settingsBtn.addEventListener('click', openSettings);
-        elements.settingsClose.addEventListener('click', closeSettings);
-        elements.settingsCancel.addEventListener('click', closeSettings);
-        elements.settingsSave.addEventListener('click', saveSettings);
-        elements.settingsModal.addEventListener('click', (e) => {
-            if (e.target === elements.settingsModal) closeSettings();
-        });
-
-        // Provider change handler
-        elements.llmProvider.addEventListener('change', (e) => {
-            const provider = e.target.value;
-            loadModels(provider);
-            updateProviderUI(provider);
-        });
-
-        // Antigravity auth button
-        if (elements.antigravityAuthBtn) {
-            elements.antigravityAuthBtn.addEventListener('click', authenticateAntigravity);
-        }
-
-        // Font preview update
-        if (elements.fontSelect) {
-            elements.fontSelect.addEventListener('change', updateFontPreview);
-        }
-
-        // Stop button
-        if (elements.stopBtn) {
-            elements.stopBtn.addEventListener('click', stopCurrentJob);
-        }
-
-        // Clear history button
-        if (elements.clearHistoryBtn) {
-            elements.clearHistoryBtn.addEventListener('click', clearHistory);
-        }
-
-        // Clip Details Modal listeners
-        if (elements.detailsClose) {
-            elements.detailsClose.addEventListener('click', () => {
-                elements.detailsModal.classList.add('hidden');
-            });
-        }
-        if (elements.detailsCloseBtn) {
-            elements.detailsCloseBtn.addEventListener('click', () => {
-                elements.detailsModal.classList.add('hidden');
-            });
-        }
-        if (elements.detailsModal) {
-            elements.detailsModal.addEventListener('click', (e) => {
-                if (e.target === elements.detailsModal) {
-                    elements.detailsModal.classList.add('hidden');
-                }
-            });
-        }
-
-        // Copy buttons
-        if (elements.copyTitleBtn) {
-            elements.copyTitleBtn.addEventListener('click', () => copyToClipboard(elements.clipTitle, elements.copyTitleBtn));
-        }
-        if (elements.copyDescriptionBtn) {
-            elements.copyDescriptionBtn.addEventListener('click', () => copyToClipboard(elements.clipDescription, elements.copyDescriptionBtn));
-        }
-        if (elements.copyHashtagsBtn) {
-            elements.copyHashtagsBtn.addEventListener('click', () => copyToClipboard(elements.clipHashtags, elements.copyHashtagsBtn));
-        }
-
-        // YouTube Automation
-        if (elements.youtubeAuthBtn) {
-            elements.youtubeAuthBtn.addEventListener('click', connectYouTube);
-        }
-        if (elements.postAllYoutubeBtn) {
-            elements.postAllYoutubeBtn.addEventListener('click', () => postAllClips());
-        }
-
-        // Initial YouTube check
-        checkYouTubeStatus();
-    }
 
     // Titles come from YouTube and from the AI, so they are never put in the page as code
     function esc(text) {
         return String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
     }
 
-    // Copy helper
-    function copyToClipboard(inputElement, btnElement) {
-        inputElement.select();
-        inputElement.setSelectionRange(0, 99999); // Mobile compatibility
-        navigator.clipboard.writeText(inputElement.value).then(() => {
-            const originalIcon = btnElement.innerHTML;
-            btnElement.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>';
-            setTimeout(() => {
-                btnElement.innerHTML = originalIcon;
-            }, 1500);
-        });
-    }
+    // ---------- Small helpers ----------
 
-    // Show clip details modal
-    // Show clip details modal
-    function showClipDetails(clip) {
-        elements.clipTitle.value = clip.title || 'Generating title... (or generation failed)';
-        elements.clipDescription.value = clip.description || 'Generating description...';
-
-        let hashtags = '';
-        if (Array.isArray(clip.hashtags) && clip.hashtags.length > 0) {
-            hashtags = clip.hashtags.join(' ');
-        } else if (typeof clip.hashtags === 'string' && clip.hashtags.length > 0) {
-            hashtags = clip.hashtags;
-        } else {
-            hashtags = '#viral #shorts';
-        }
-        elements.clipHashtags.value = hashtags;
-
-        elements.detailsModal.classList.remove('hidden');
-    }
-
-    async function checkAntigravityAuth() {
+    async function api(path, options) {
+        let response;
         try {
-            const response = await fetch('/api/auth/antigravity/status');
-            const data = await response.json();
-            state.antigravityAuth = data.authenticated;
-            updateAuthUI();
-        } catch (e) {
-            console.error('Failed to check Antigravity auth:', e);
+            response = await fetch(path, options);
+        } catch {
+            throw new Error('ClipperVX is not answering. Check that it is still running in the terminal.');
+        }
+        let data = {};
+        try { data = await response.json(); } catch { /* not every error is JSON */ }
+        if (!response.ok) {
+            const error = new Error(data.error || `ClipperVX answered with error ${response.status}.`);
+            error.status = response.status;
+            throw error;
+        }
+        return data;
+    }
+
+    const send = (path, body) => api(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+
+    const show = (id, visible) => $(id).classList.toggle('hidden', !visible);
+
+    function sayError(id, message) {
+        $(id).textContent = message || '';
+        show(id, Boolean(message));
+    }
+
+    function clock(seconds) {
+        const all = Math.max(0, Math.round(seconds || 0));
+        const h = Math.floor(all / 3600), m = Math.floor(all / 60) % 60, s = String(all % 60).padStart(2, '0');
+        return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+    }
+
+    const isRunning = (job) => job.status === 'started' || job.status === 'processing';
+
+    const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+    // The long answers of yt-dlp and FFmpeg start with parts that help nobody
+    function readable(message) {
+        return String(message || 'Something went wrong.')
+            .replace(/\u001b\[[0-9;]*m/g, '')
+            .replace(/^yt-dlp error:\s*/i, '')
+            .replace(/^(WARNING:.*\n)+/, '')
+            .replace(/^ERROR:\s*(\[[^\]]+\]\s*[\w-]+:\s*)?/, '')
+            .replace(/(\S)\s+\[[^\]]+ @ [0-9a-f]+\][^]*$/i, '$1')
+            .trim();
+    }
+
+    function thumbnailOf(video) {
+        if (video.thumbnail) return video.thumbnail;
+        return /^local_\w+$/.test(video.video_id || '') ? `/thumbnails/${video.video_id}/thumbnail.jpg` : '';
+    }
+
+    // ---------- Screens ----------
+
+    const SCREENS = {
+        pick: ['source-section', 'history-section'],
+        ready: ['video-info', 'options-section'],
+        busy: ['video-info', 'progress-section', 'history-section'],
+        failed: ['video-info', 'progress-section', 'history-section'],
+        done: ['results-section', 'history-section']
+    };
+
+    function go(screen, focusOn) {
+        const visible = SCREENS[screen];
+        state.screen = screen;
+        for (const id of new Set(Object.values(SCREENS).flat())) show(id, visible.includes(id));
+        if (!$('history-list').children.length) show('history-section', false);
+
+        document.querySelectorAll('.clip-video').forEach(video => video.pause());
+        show('change-video-btn', screen === 'ready');
+        show('progress-running', screen === 'busy');
+        show('stop-btn', screen === 'busy');
+        show('progress-failed', screen === 'failed');
+        moveCaption(screen === 'ready');
+        if (screen !== 'busy') stopPolling();
+        document.title = 'ClipperVX';
+
+        if (focusOn) {
+            window.scrollTo(0, 0);
+            $(focusOn).focus({ preventScroll: true });
         }
     }
 
-    function updateAuthUI() {
-        if (elements.authStatus) {
-            elements.authStatus.textContent = state.antigravityAuth ?
-                'Authenticated' : 'Not authenticated';
-            elements.authStatus.style.color = state.antigravityAuth ? '#00ff88' : '#ff6b6b';
-        }
-        if (elements.antigravityAuthBtn) {
-            const btnText = elements.antigravityAuthBtn.querySelector('#auth-btn-text');
-            if (btnText) {
-                if (state.antigravityAuth) {
-                    btnText.textContent = 'Disconnect Antigravity';
-                    elements.antigravityAuthBtn.onclick = disconnectAntigravity;
-                } else {
-                    btnText.textContent = 'Authenticate with Google';
-                    elements.antigravityAuthBtn.onclick = authenticateAntigravity;
-                }
-            }
-        }
+    function startOver() {
+        state.video = null;
+        state.jobId = null;
+        here.set({});
+        sayError('url-error');
+        sayError('upload-error');
+        go('pick');
+        window.scrollTo(0, 0);
+        const isLocal = $('tab-local').getAttribute('aria-selected') === 'true';
+        $(isLocal ? 'file-input' : 'url-input').focus({ preventScroll: true });
+        loadHistory();
     }
 
-    async function disconnectAntigravity() {
-        if (!confirm('Disconnect Antigravity account? You can reconnect anytime.')) return;
+    // ---------- 1. Pick a video ----------
 
-        try {
-            const response = await fetch('/api/auth/antigravity/logout', { method: 'POST' });
-            const data = await response.json();
-            if (data.status === 'success') {
-                state.antigravityAuth = false;
-                updateAuthUI();
-                addLog('📤 Antigravity account disconnected');
-            }
-        } catch (e) {
-            console.error('Disconnect error:', e);
+    function switchTab(name, focus) {
+        for (const tab of document.querySelectorAll('.tab')) {
+            const active = tab.dataset.tab === name;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active);
+            tab.tabIndex = active ? 0 : -1;
+            $(`${tab.dataset.tab}-tab`).classList.toggle('active', active);
+            if (active && focus) tab.focus();
         }
+        saved.set('source_tab', name);
     }
 
-    async function authenticateAntigravity() {
-        const btn = elements.antigravityAuthBtn;
-        btn.disabled = true;
-        btn.querySelector('#auth-btn-text').textContent = 'Authenticating...';
-
-        try {
-            const response = await fetch('/api/auth/antigravity', { method: 'POST' });
-            const data = await response.json();
-
-            if (data.status === 'authenticated' || data.status === 'already_authenticated') {
-                state.antigravityAuth = true;
-                updateAuthUI();
-            } else {
-                elements.authStatus.textContent = data.error || 'Authentication failed';
-                elements.authStatus.style.color = '#ff6b6b';
-            }
-        } catch (e) {
-            elements.authStatus.textContent = 'Error: ' + e.message;
-            elements.authStatus.style.color = '#ff6b6b';
-        } finally {
-            btn.disabled = false;
-            updateAuthUI();
-        }
-    }
-
-    async function loadModels(provider) {
-        if (provider === 'none') {
-            if (elements.modelGroup) elements.modelGroup.style.display = 'none';
+    async function fetchVideo(event) {
+        event.preventDefault();
+        const button = $('fetch-btn');
+        const url = $('url-input').value.trim();
+        if (button.disabled) return;
+        if (!url) {
+            sayError('url-error', 'Paste a YouTube link first.');
+            $('url-input').focus();
             return;
         }
 
+        sayError('url-error');
+        button.disabled = true;
+        button.textContent = 'Looking...';
+        $('url-status').textContent = 'Asking YouTube about this video. It can take half a minute.';
         try {
-            const response = await fetch(`/api/models?provider=${provider}`);
-            const data = await response.json();
-
-            if (elements.llmModel) {
-                elements.llmModel.innerHTML = data.models.map(m =>
-                    `<option value="${esc(m.id)}">${esc(m.name)}</option>`
-                ).join('');
-
-                // Restore saved model if available for this provider
-                const savedModel = state.settings.llmModel;
-                if (data.models.some(m => m.id === savedModel)) {
-                    elements.llmModel.value = savedModel;
-                }
-            }
-            if (elements.modelGroup) elements.modelGroup.style.display = 'block';
-        } catch (e) {
-            console.error('Failed to load models:', e);
-        }
-    }
-
-    function updateProviderUI(provider) {
-        // Show/hide relevant sections
-        const hints = {
-            'antigravity': 'Free access to Claude & Gemini via Google OAuth',
-            'gemini': 'Requires Google Gemini API key',
-            'openai': 'Requires OpenAI API key',
-            'none': 'Uses heuristic-based clip selection'
-        };
-
-        if (elements.providerHint) {
-            elements.providerHint.textContent = hints[provider] || '';
-        }
-
-        // Show/hide auth and key groups
-        if (elements.antigravityAuthGroup) {
-            elements.antigravityAuthGroup.style.display = provider === 'antigravity' ? 'block' : 'none';
-        }
-        if (elements.geminiKeyGroup) {
-            elements.geminiKeyGroup.style.display = provider === 'gemini' ? 'block' : 'none';
-        }
-        if (elements.openaiKeyGroup) {
-            elements.openaiKeyGroup.style.display = provider === 'openai' ? 'block' : 'none';
-        }
-        if (elements.modelGroup) {
-            elements.modelGroup.style.display = provider !== 'none' ? 'block' : 'none';
-        }
-    }
-
-    function switchTab(tabName) {
-        elements.tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === tabName));
-        elements.tabContents.forEach(c => c.classList.toggle('active', c.id === tabName + '-tab'));
-        state.videoInfo = null;
-        state.localPath = null;
-        state.isLocalFile = tabName === 'local';
-        elements.videoInfo.classList.add('hidden');
-        elements.optionsSection.classList.add('hidden');
-    }
-
-    function updateConnectionStatus(status) {
-        const statusEl = elements.connectionStatus;
-        statusEl.className = 'connection-status ' + status;
-        const text = statusEl.querySelector('.status-text');
-        switch (status) {
-            case 'connecting': text.textContent = 'Connecting...'; break;
-            case 'connected': text.textContent = 'Ready';
-                setTimeout(() => statusEl.classList.add('fade'), 2000);
-                break;
-            case 'disconnected': text.textContent = 'Disconnected'; break;
-            case 'error': text.textContent = 'Error'; break;
-        }
-    }
-
-    function toggleTheme() {
-        const current = document.documentElement.getAttribute('data-theme');
-        const next = current === 'dark' ? 'light' : 'dark';
-        document.documentElement.setAttribute('data-theme', next);
-        localStorage.setItem('theme', next);
-    }
-
-    function openSettings() { elements.settingsModal.classList.remove('hidden'); }
-    function closeSettings() { elements.settingsModal.classList.add('hidden'); }
-
-    function saveSettings() {
-        state.settings.geminiKey = elements.geminiKey.value;
-        state.settings.openaiKey = elements.openaiKey.value;
-        state.settings.llmProvider = elements.llmProvider.value;
-        state.settings.llmModel = elements.llmModel ? elements.llmModel.value : '';
-        localStorage.setItem('gemini_key', state.settings.geminiKey);
-        localStorage.setItem('openai_key', state.settings.openaiKey);
-        localStorage.setItem('llm_provider', state.settings.llmProvider);
-        localStorage.setItem('llm_model', state.settings.llmModel);
-        closeSettings();
-    }
-
-    function handleDragOver(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        elements.uploadZone.classList.add('dragover');
-    }
-
-    function handleDragLeave(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        elements.uploadZone.classList.remove('dragover');
-    }
-
-    function handleDrop(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        elements.uploadZone.classList.remove('dragover');
-        const files = e.dataTransfer.files;
-        if (files.length > 0 && files[0].type.startsWith('video/')) {
-            uploadFile(files[0]);
-        } else {
-            alert('Please drop a video file');
-        }
-    }
-
-    function handleFileSelect(e) {
-        const file = e.target.files[0];
-        if (file) uploadFile(file);
-    }
-
-    async function uploadFile(file) {
-        elements.uploadZone.classList.add('hidden');
-        elements.uploadProgress.classList.remove('hidden');
-
-        const formData = new FormData();
-        formData.append('video', file);
-
-        const xhr = new XMLHttpRequest();
-        xhr.upload.addEventListener('progress', (e) => {
-            if (e.lengthComputable) {
-                const percent = (e.loaded / e.total) * 100;
-                elements.uploadFill.style.width = percent + '%';
-                elements.uploadStatus.textContent = `Uploading... ${Math.round(percent)}%`;
-            }
-        });
-
-        xhr.onload = function () {
-            elements.uploadProgress.classList.add('hidden');
-            elements.uploadZone.classList.remove('hidden');
-            if (xhr.status === 200) {
-                const data = JSON.parse(xhr.responseText);
-                state.videoInfo = data;
-                state.localPath = data.path;
-                state.isLocalFile = true;
-                displayVideoInfo(data, true);
-            } else {
-                alert('Upload failed');
-            }
-        };
-
-        xhr.onerror = function () {
-            elements.uploadProgress.classList.add('hidden');
-            elements.uploadZone.classList.remove('hidden');
-            alert('Upload failed');
-        };
-
-        xhr.open('POST', '/api/upload');
-        xhr.send(formData);
-    }
-
-    async function fetchVideoInfo() {
-        const url = elements.urlInput.value.trim();
-        if (!url) return;
-
-        elements.fetchBtn.disabled = true;
-        elements.fetchBtn.innerHTML = '<span>Loading...</span>';
-
-        try {
-            const response = await fetch('/api/video-info', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url })
-            });
-
-            const data = await response.json();
-            if (data.error) {
-                alert(data.error);
-                return;
-            }
-
-            state.videoInfo = data;
-            state.isLocalFile = false;
-            state.localPath = null;
-            displayVideoInfo(data, false);
+            const video = await send('/api/video-info', { url });
+            useVideo({ ...video, isLocal: false, url }, true);
         } catch (error) {
-            alert('Failed to fetch video info: ' + error.message);
+            const wrongLink = error.status === 400;
+            const reason = readable(error.message);
+            sayError('url-error', wrongLink ? 'This does not look like a link to a YouTube video.'
+                : reason === 'Failed to fetch video info' ? 'YouTube gave no answer. Check your internet connection and try again.' : reason);
+            $('url-input').focus();
         } finally {
-            elements.fetchBtn.disabled = false;
-            elements.fetchBtn.innerHTML = '<span>Fetch</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>';
+            button.disabled = false;
+            button.textContent = 'Get video';
+            $('url-status').textContent = '';
         }
     }
 
-    function displayVideoInfo(data, isLocal) {
-        if (data.thumbnail) {
-            elements.videoThumbnail.src = data.thumbnail;
-            elements.videoThumbnail.style.display = 'block';
-        } else {
-            elements.videoThumbnail.style.display = 'none';
-        }
+    function uploadFile(file) {
+        if (!file || state.upload) return;
+        const isVideo = VIDEO_ENDINGS.some(ending => file.name.toLowerCase().endsWith(ending));
+        if (!isVideo) return sayError('upload-error', `${file.name} is not a video ClipperVX can open. Use MP4, MKV, MOV, WebM, AVI or M4V.`);
+        if (file.size > MAX_UPLOAD) return sayError('upload-error', `${file.name} is larger than 2 GB.`);
+        if (!file.size) return sayError('upload-error', `${file.name} is empty.`);
 
-        elements.videoTitle.textContent = data.title;
-        elements.videoDuration.textContent = formatDuration(data.duration);
-        elements.videoIdDisplay.textContent = `ID: ${data.video_id}`;
-        elements.videoSource.textContent = isLocal ? '📁 Local File' : '🎬 YouTube';
+        sayError('upload-error');
+        show('upload-zone', false);
+        show('upload-progress', true);
+        uploadPercent(0);
 
-        if (isLocal || !data.formats || data.formats.length === 0) {
-            elements.qualityOption.classList.add('hidden');
-        } else {
-            elements.qualityOption.classList.remove('hidden');
-            elements.qualitySelect.innerHTML = '<option value="best">Best Available</option>';
-            data.formats.forEach(fmt => {
-                const option = document.createElement('option');
-                option.value = fmt.format_id;
-                option.textContent = `${fmt.resolution} (${fmt.ext})`;
-                elements.qualitySelect.appendChild(option);
-            });
-        }
+        const form = new FormData();
+        form.append('video', file);
+        const request = state.upload = new XMLHttpRequest();
 
-        elements.videoInfo.classList.remove('hidden');
-        elements.optionsSection.classList.remove('hidden');
+        const finish = (message) => {
+            state.upload = null;
+            show('upload-zone', true);
+            show('upload-progress', false);
+            sayError('upload-error', message);
+        };
+
+        request.upload.addEventListener('progress', (event) => {
+            if (event.lengthComputable) uploadPercent(event.loaded / event.total * 100);
+        });
+        request.addEventListener('load', () => {
+            let data = {};
+            try { data = JSON.parse(request.responseText); } catch { /* not every error is JSON */ }
+            if (request.status !== 200) return finish(data.error || `The upload failed with error ${request.status}.`);
+            if (!data.duration) return finish(`${file.name} could not be read. It may be damaged, or FFmpeg is not installed.`);
+            finish();
+            useVideo({ ...data, isLocal: true }, true);
+        });
+        request.addEventListener('error', () => finish('The upload was cut off. Check that ClipperVX is still running in the terminal.'));
+        request.addEventListener('abort', () => finish());
+
+        request.open('POST', '/api/upload');
+        request.send(form);
     }
 
-    function formatDuration(seconds) {
-        const mins = Math.floor(seconds / 60);
-        const secs = Math.floor(seconds % 60);
-        return `${mins}:${secs.toString().padStart(2, '0')}`;
+    function uploadPercent(percent) {
+        const whole = Math.round(percent);
+        $('upload-fill').style.width = `${whole}%`;
+        $('upload-bar').setAttribute('aria-valuenow', whole);
+        const words = whole < 100 ? 'Copying the video' : 'Reading the video';
+        if ($('upload-status').textContent !== words) $('upload-status').textContent = words;
     }
 
-    // YouTube Automation Logic
-    async function checkYouTubeStatus() {
+    // ---------- 2. Options ----------
+
+    function useVideo(video, focus) {
+        state.video = video;
+        state.jobId = null;
+        here.set({ video });
+        fillVideoCard(video);
+        fillQuality(video);
+        sayError('options-error');
+        showPicker();
+        go('ready', focus && 'video-title');
+    }
+
+    function fillQuality(video) {
+        const formats = video.isLocal ? [] : video.formats || [];
+        show('quality-option', formats.length > 0);
+        $('quality-select').replaceChildren(new Option('Best available', 'best'),
+            ...formats.map(format => new Option(`${format.resolution} (${format.ext})`, format.format_id)));
+    }
+
+    function fillVideoCard(video) {
+        const thumbnail = thumbnailOf(video);
+        show('video-preview', Boolean(thumbnail));
+        for (const id of ['video-thumbnail', 'frame-back', 'frame-front']) {
+            if (thumbnail) $(id).src = thumbnail;
+            else $(id).removeAttribute('src');
+        }
+        $('video-title').textContent = video.title || 'Video';
+        $('video-duration').textContent = video.duration ? clock(video.duration) : '';
+        show('video-duration', Boolean(video.duration));
+        $('video-source').textContent = video.isLocal ? 'Video file' : 'YouTube';
+    }
+
+    function showPicker() {
+        const { llmProvider: provider, geminiKey, openaiKey } = state.settings;
+        const key = { gemini: geminiKey, openai: openaiKey }[provider];
+        let words = 'Built-in rules pick the moments.';
+        if (provider === 'antigravity') {
+            words = state.antigravityAuth
+                ? 'Antigravity picks the moments. It is sent the words of the video.'
+                : 'No AI is connected, so built-in rules pick the moments.';
+        } else if (key) {
+            words = `${PROVIDER_NAMES[provider]} picks the moments. It is sent the words of the video.`;
+        } else if (provider !== 'none') {
+            words = `No ${PROVIDER_NAMES[provider]} key is saved here. Unless one is set in the terminal, built-in rules pick the moments.`;
+        }
+        $('picker-note').textContent = words;
+    }
+
+    function checkLengths() {
+        const shortest = Number($('min-length').value), longest = Number($('max-length').value);
+        $('max-length').setCustomValidity(longest && longest < shortest ? 'The longest length cannot be less than the shortest.' : '');
+    }
+
+    async function loadFonts() {
+        let fonts = [];
         try {
-            const response = await fetch('/api/auth/youtube/status');
-            const data = await response.json();
-
-            state.youtubeAuth = data.authenticated;
-            if (data.channel) {
-                state.youtubeChannel = data.channel;
-            }
-            updateYouTubeUI();
-        } catch (e) {
-            console.error('Failed to check YouTube status:', e);
-        }
-    }
-
-    function updateYouTubeUI() {
-        if (elements.youtubeAuthBtn && elements.youtubeAuthStatus) {
-            if (state.youtubeAuth) {
-                const channelName = state.youtubeChannel ? state.youtubeChannel.title : 'Connected';
-                elements.youtubeAuthBtn.textContent = 'Disconnect (' + channelName + ')';
-                elements.youtubeAuthBtn.disabled = false;
-                elements.youtubeAuthBtn.classList.add('btn-success');
-                elements.youtubeAuthBtn.onclick = disconnectYouTube;
-                elements.youtubeAuthStatus.textContent = 'Ready to upload clips';
-                elements.youtubeAuthStatus.style.color = '#00ff88';
-            } else {
-                elements.youtubeAuthBtn.textContent = 'Connect YouTube Account';
-                elements.youtubeAuthBtn.disabled = false;
-                elements.youtubeAuthBtn.classList.remove('btn-success');
-                elements.youtubeAuthBtn.onclick = connectYouTube;
-                elements.youtubeAuthStatus.textContent = 'Link your channel to post clips directly';
-                elements.youtubeAuthStatus.style.color = '';
-            }
-        }
-    }
-
-    async function disconnectYouTube() {
-        if (!confirm('Disconnect YouTube account? You can reconnect anytime.')) return;
-
-        try {
-            const response = await fetch('/api/auth/youtube/logout', { method: 'POST' });
-            const data = await response.json();
-            if (data.status === 'success') {
-                state.youtubeAuth = false;
-                state.youtubeChannel = null;
-                updateYouTubeUI();
-                addLog('📤 YouTube account disconnected');
-            }
-        } catch (e) {
-            console.error('Disconnect error:', e);
-        }
-    }
-
-    async function connectYouTube() {
-        const btn = elements.youtubeAuthBtn;
-        btn.disabled = true;
-        btn.textContent = 'Connecting...';
-
-        try {
-            const response = await fetch('/api/auth/youtube/url');
-            const data = await response.json();
-
-            if (data.url) {
-                window.location.href = data.url;
-            } else {
-                alert('Failed to get auth URL');
-                btn.disabled = false;
-                btn.textContent = 'Connect YouTube Account';
-            }
-        } catch (e) {
-            console.error('Auth error:', e);
-            btn.disabled = false;
-            btn.textContent = 'Connect YouTube Account';
-        }
-    }
-
-    async function postClip(clipIndex, btn) {
-        if (!confirm('Are you sure you want to post this clip to YouTube?')) return;
-
-        const originalText = btn.innerHTML;
-        btn.disabled = true;
-        btn.textContent = 'Posting...';
-
-        try {
-            const response = await fetch('/api/youtube/upload', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    job_id: state.jobId,
-                    clip_index: clipIndex
-                })
-            });
-            const data = await response.json();
-
-            if (data.status === 'success') {
-                btn.textContent = 'Posted!';
-                btn.classList.add('btn-success');
-                addLog(`✅ Clip posted to YouTube (ID: ${data.video_id})`);
-            } else {
-                alert('Error: ' + data.error);
-                btn.innerHTML = originalText;
-                btn.disabled = false;
-            }
-        } catch (e) {
-            alert('Upload failed: ' + e.message);
-            btn.innerHTML = originalText;
-            btn.disabled = false;
-        }
-    }
-
-    async function postAllClips() {
-        if (!state.jobId) return;
-        if (!confirm('This will schedule all clips to be posted starting 1 hour from now, 1 hour apart. Proceed?')) return;
-
-        const btn = elements.postAllYoutubeBtn;
-        btn.disabled = true;
-        btn.textContent = 'Scheduling...';
-
-        try {
-            const response = await fetch('/api/youtube/upload_all', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ job_id: state.jobId })
-            });
-            const data = await response.json();
-
-            if (data.status === 'success') {
-                btn.textContent = 'Scheduled!';
-                btn.classList.add('btn-success');
-                addLog(`✅ ${data.uploads.length} clips scheduled for YouTube upload`);
-
-                // Show schedule details in log
-                data.uploads.forEach(u => {
-                    const time = new Date(u.scheduled_for).toLocaleString();
-                    addLog(`📅 Scheduled: ${u.filename} at ${time}`);
-                });
-            } else {
-                alert('Error: ' + data.error);
-                btn.disabled = false;
-                btn.textContent = 'Post All (Scheduled)';
-            }
-        } catch (e) {
-            alert('Bulk upload failed: ' + e.message);
-            btn.disabled = false;
-            btn.textContent = 'Post All (Scheduled)';
-        }
-    }
-
-    async function startProcessing() {
-        if (!state.videoInfo) return;
-
-        elements.processBtn.disabled = true;
-        elements.processBtn.innerHTML = '<span>Processing...</span>';
-        elements.progressSection.classList.remove('hidden');
-        elements.resultsSection.classList.add('hidden');
-        elements.progressLog.innerHTML = '';
-        elements.progressFill.style.width = '0%';
-        elements.progressPercent.textContent = '0%';
-        if (elements.stopBtn) elements.stopBtn.style.display = '';
-
-        try {
-            const payload = {
-                clips: parseInt(elements.clipsCount.value),
-                min_length: parseInt(elements.minLength.value),
-                max_length: parseInt(elements.maxLength.value),
-                gemini_key: state.settings.geminiKey,
-                openai_key: state.settings.openaiKey,
-                llm_provider: state.settings.llmProvider,
-                llm_model: state.settings.llmModel,
-                video_id: state.videoInfo.video_id,
-                title: state.videoInfo.title || 'Video',
-                font: elements.fontSelect ? elements.fontSelect.value : 'Komika Axis'
-            };
-
-            if (state.isLocalFile) {
-                payload.local_path = state.localPath;
-            } else {
-                payload.url = elements.urlInput.value.trim();
-                payload.quality = elements.qualitySelect.value;
-            }
-
-            const response = await fetch('/api/process', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-
-            const data = await response.json();
-            if (data.error) {
-                showError(data.error);
-                return;
-            }
-
-            state.jobId = data.job_id;
-            addLog('Job started: ' + data.job_id);
-
-            // Start polling for status
-            startPolling();
+            fonts = (await api('/api/fonts')).fonts.filter(font => font.available);
         } catch (error) {
-            showError(error.message);
+            console.error('Fonts could not be loaded:', error);
+        }
+        if (!fonts.length) return;
+
+        const names = fonts.map(font => font.name);
+        const wanted = saved.get('caption_font');
+        const chosen = [wanted, 'Komika Axis', names[0]].find(name => names.includes(name));
+
+        $('font-list').replaceChildren(...fonts.map(font => {
+            const face = new FontFace(font.name, `url("${encodeURI(font.path)}")`);
+            document.fonts.add(face);
+            face.load().then(() => {
+                if (document.querySelector('[name=font]:checked')?.value === font.name) useFont(font.name);
+            }, () => { /* the name is then shown in the usual font */ });
+
+            const label = document.createElement('label');
+            label.className = 'font-choice';
+            const input = Object.assign(document.createElement('input'), {
+                type: 'radio', name: 'font', value: font.name, checked: font.name === chosen
+            });
+            input.addEventListener('change', () => useFont(font.name));
+            const name = document.createElement('span');
+            name.textContent = font.name;
+            name.style.fontFamily = `"${font.name}", sans-serif`;
+            label.append(input, name);
+            return label;
+        }));
+        useFont(chosen);
+    }
+
+    function useFont(name) {
+        saved.set('caption_font', name);
+        const caption = $('frame-caption');
+        caption.style.fontFamily = `"${name}", sans-serif`;
+        // FFmpeg measures a font from its top to its bottom and a browser does not, so make up for it
+        const pen = document.createElement('canvas').getContext('2d');
+        pen.font = `100px "${name}"`;
+        const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = pen.measureText('A');
+        if (up + down > 0) caption.style.setProperty('--scale', 100 / (up + down));
+    }
+
+    // Lights up one word after another, the way the finished captions do
+    function moveCaption(on) {
+        clearInterval(state.captionTimer);
+        const words = [...$('frame-caption').children];
+        let now = 1;
+        const light = () => words.forEach((word, i) => word.classList.toggle('said', i === now));
+        light();
+        if (!on || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        state.captionTimer = setInterval(() => { now = (now + 1) % words.length; light(); }, 550);
+    }
+
+    async function makeClips(event) {
+        event.preventDefault();
+        const button = $('process-btn');
+        if (!state.video || button.disabled) return;
+
+        const { video, settings } = state;
+        // Without a connected account the engine would open a sign-in page and wait, so use the rules
+        const provider = settings.llmProvider === 'antigravity' && !state.antigravityAuth ? 'none' : settings.llmProvider;
+        const options = {
+            clips: Number($('clips-count').value),
+            min_length: Number($('min-length').value),
+            max_length: Number($('max-length').value)
+        };
+        saved.set('clip_options', JSON.stringify(options));
+
+        sayError('options-error');
+        button.disabled = true;
+        button.textContent = 'Starting...';
+        try {
+            const { job_id } = await send('/api/process', {
+                ...options,
+                gemini_key: settings.geminiKey,
+                openai_key: settings.openaiKey,
+                llm_provider: provider,
+                llm_model: settings.llmModel,
+                video_id: video.video_id,
+                title: video.title || 'Video',
+                font: document.querySelector('[name=font]:checked')?.value || 'Komika Axis',
+                ...(video.isLocal ? { local_path: video.path } : { url: video.url, quality: $('quality-select').value })
+            });
+            watch({ id: job_id, created: Date.now() / 1000, stage: 'Starting', progress: 0 }, true);
+        } catch (error) {
+            sayError('options-error', error.message === 'Upload the video first'
+                ? 'The copy of this video is gone. Choose the file again.' : readable(error.message));
+        } finally {
+            button.disabled = false;
+            button.textContent = 'Make clips';
         }
     }
 
-    function startPolling() {
-        if (state.pollingInterval) clearInterval(state.pollingInterval);
+    // ---------- 3. Progress ----------
 
-        let lastStage = '';
-        let lastPercent = 0;
-
-        state.pollingInterval = setInterval(async () => {
-            try {
-                const response = await fetch(`/api/job/${state.jobId}`);
-                const data = await response.json();
-
-                if (data.status === 'processing') {
-                    // progress already comes as 0-100 from server
-                    const percent = data.progress;
-                    updateProgress(data.stage, percent);
-
-                    // Log stage changes
-                    if (data.stage !== lastStage) {
-                        addLog(`📌 ${data.stage}`);
-                        lastStage = data.stage;
-                    }
-                } else if (data.status === 'complete') {
-                    clearInterval(state.pollingInterval);
-                    updateProgress('Complete!', 100);
-                    showResults(data.clips, data.errors, data.video_id);
-                } else if (data.status === 'error') {
-                    clearInterval(state.pollingInterval);
-                    showError(data.error);
-                } else if (data.status === 'stopped') {
-                    clearInterval(state.pollingInterval);
-                    console.log('Job stopped');
-                }
-            } catch (e) {
-                console.error('Polling error:', e);
-            }
-        }, 1000);
+    function watch(job, focus) {
+        state.jobId = job.id;
+        here.set({ video: state.video, job: job.id });
+        showProgress(job);
+        go('busy', focus && 'progress-stage');
+        poll(0);
+        loadHistory();
     }
 
     function stopPolling() {
-        if (state.pollingInterval) {
-            clearInterval(state.pollingInterval);
-            state.pollingInterval = null;
-        }
-        elements.processBtn.disabled = false;
-        elements.processBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>Generate Clips</span>';
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
+        show('connection-status', false);
     }
 
-    function updateProgress(stage, percent) {
-        elements.progressStage.textContent = stage;
-        elements.progressFill.style.width = `${percent}%`;
-        elements.progressPercent.textContent = `${percent}%`;
-    }
-
-    function addLog(message) {
-        const time = new Date().toLocaleTimeString();
-        const line = document.createElement('div');
-        line.textContent = `[${time}] ${message}`;
-        elements.progressLog.appendChild(line);
-        elements.progressLog.scrollTop = elements.progressLog.scrollHeight;
-    }
-
-    function showResults(clips, errors, videoId) {
-        elements.processBtn.disabled = false;
-        elements.processBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>Generate Clips</span>';
-
-        // Hide progress and show results
-        elements.progressSection.classList.add('hidden');
-        elements.resultsSection.classList.remove('hidden');
-        elements.clipsGrid.innerHTML = '';
-
-        // Show/Hide Post All button
-        if (elements.postAllYoutubeBtn) {
-            elements.postAllYoutubeBtn.style.display = state.youtubeAuth ? 'flex' : 'none';
-        }
-
-        clips.forEach(clip => {
-            const relativePath = esc((clip.relative_path || `${videoId}/${clip.filename}`).split('/').map(encodeURIComponent).join('/'));
-
-            const card = document.createElement('div');
-            card.className = 'clip-card';
-            card.innerHTML = `
-                <video class="clip-video" controls preload="metadata">
-                    <source src="/output/${relativePath}" type="video/mp4">
-                </video>
-                <div class="clip-info">
-                    <div class="clip-name" title="${esc(clip.filename)}">${esc(clip.filename)}</div>
-                    <div class="clip-hook">${esc(clip.hook)}</div>
-                </div>
-                <div class="clip-actions" style="display: flex; gap: 8px;">
-                    <button class="btn-primary view-details-btn" style="flex: 1;">Clip Details</button>
-                    <a href="/output/${relativePath}" download="${esc(clip.filename)}" class="btn-secondary" style="flex: 1; text-align: center;">Download</a>
-                </div>
-                <button class="btn-secondary youtube-single-btn" style="margin-top: 8px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px;">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19 31.7 31.7 0 0 0 0 12a31.7 31.7 0 0 0 .5 5.81 3.02 3.02 0 0 0 2.12 2.14c1.84.55 9.38.55 9.38.55s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14A31.7 31.7 0 0 0 24 12a31.7 31.7 0 0 0-.5-5.81zM9.54 15.57V8.43L15.82 12l-6.28 3.57z" />
-                    </svg>
-                    Post to YouTube
-                </button>
-            `;
-
-            // Add listener
-            const detailsBtn = card.querySelector('.view-details-btn');
-            detailsBtn.addEventListener('click', () => {
-                showClipDetails(clip);
-
-                // Update the "Post to YouTube" button inside the modal
-                if (elements.youtubePostBtn) {
-                    // Remove old listeners by cloning
-                    const newBtn = elements.youtubePostBtn.cloneNode(true);
-                    elements.youtubePostBtn.parentNode.replaceChild(newBtn, elements.youtubePostBtn);
-                    elements.youtubePostBtn = newBtn;
-
-                    elements.youtubePostBtn.addEventListener('click', () => {
-                        postClip(clips.indexOf(clip), elements.youtubePostBtn);
-                    });
-
-                    // Update state
-                    if (!state.youtubeAuth) {
-                        elements.youtubePostBtn.style.display = 'none';
-                    } else {
-                        elements.youtubePostBtn.style.display = 'flex';
-                    }
-                }
-            });
-
-            // Single post button listener
-            const postBtn = card.querySelector('.youtube-single-btn');
-            if (!state.youtubeAuth) {
-                postBtn.style.display = 'none';
+    function poll(wait = 1000) {
+        clearTimeout(state.pollTimer);
+        const jobId = state.jobId;
+        state.pollTimer = setTimeout(async () => {
+            let job;
+            try {
+                job = await api(`/api/job/${encodeURIComponent(jobId)}`);
+            } catch (error) {
+                if (jobId !== state.jobId || !state.pollTimer) return;
+                if (error.status === 404) return fail('This job is no longer in the list', 'The list was cleared, so the page cannot follow it. Finished clips are still in the output folder.');
+                show('connection-status', true);
+                return poll(3000);
+            }
+            if (jobId !== state.jobId || !state.pollTimer) return;
+            show('connection-status', false);
+            if (isRunning(job)) {
+                showProgress(job);
+                poll();
             } else {
-                postBtn.addEventListener('click', () => postClip(clips.indexOf(clip), postBtn));
+                showFinished(job, true);
+                loadHistory();
             }
+        }, wait);
+    }
 
-            elements.clipsGrid.appendChild(card);
+    function showProgress(job) {
+        const percent = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+        const stage = String(job.stage || 'Starting').replace(/\.+$/, '');
+        if ($('progress-stage').textContent !== stage) $('progress-stage').textContent = stage;
+        $('progress-fill').style.width = `${percent}%`;
+        $('progress-bar').setAttribute('aria-valuenow', percent);
+        $('progress-percent').textContent = `${percent}%`;
+        $('progress-elapsed').textContent = clock(Date.now() / 1000 - job.created);
+        $('progress-hint').textContent = /^transcribing/i.test(stage)
+            ? 'Writing down every word. The first time, this also downloads the speech model (about 150 MB).' : '';
+        document.title = `${percent}% - ClipperVX`;
+    }
+
+    function fail(heading, reason) {
+        $('progress-stage').textContent = heading;
+        $('failed-reason').textContent = reason;
+        show('failed-reason', Boolean(reason));
+        show('retry-btn', Boolean(state.video?.path || state.video?.url));
+        go('failed', 'progress-stage');
+    }
+
+    // Opens a job that is over, whichever way it ended
+    function showFinished(job, focus) {
+        state.jobId = job.id;
+        here.set({ video: state.video, job: job.id });
+        if (job.status === 'complete' && job.clips?.length) return showResults(job, focus);
+        if (job.status === 'stopped') return fail('Stopped', '');
+        fail('No clips were made', readable(job.error));
+    }
+
+    async function stopJob() {
+        const button = $('stop-btn');
+        button.disabled = true;
+        try {
+            await api(`/api/job/${encodeURIComponent(state.jobId)}/stop`, { method: 'POST' });
+            fail('Stopped', '');
+            loadHistory();
+        } catch (error) {
+            // It ended in the same moment: the next look at the job shows how
+            if (error.status !== 400) $('progress-hint').textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    // ---------- 4. The clips ----------
+
+    function showResults(job, focus) {
+        const { clips } = job;
+        $('results-title').textContent = plural(clips.length, 'clip');
+        $('results-source').textContent = 'from ' + (job.title || job.video_id);
+        show('again-btn', Boolean(state.video));
+
+        const notes = job.errors || [];
+        $('results-notes').replaceChildren(...notes.map(note => {
+            const item = document.createElement('li');
+            item.textContent = readable(note);
+            return item;
+        }));
+        show('results-notes', notes.length > 0);
+
+        $('clips-grid').replaceChildren(...clips.map((clip, index) => clipCard(job, clip, index)));
+        const postAll = $('post-all-youtube-btn');
+        postAll.disabled = false;
+        postAll.textContent = 'Schedule all on YouTube';
+        showYouTube();
+        go('done', focus && 'results-title');
+    }
+
+    function clipCard(job, clip, index) {
+        const path = clip.relative_path || `${job.video_id}/${clip.filename}`;
+        // The number makes the browser fetch a clip again after the same video was cut a second time
+        const link = esc(`/output/${path.split('/').map(encodeURIComponent).join('/')}?v=${Math.round(job.created || 0)}`);
+        const text = postText(clip);
+        const name = text.title || `Clip ${index + 1}`;
+        const card = document.createElement('article');
+        card.className = 'clip-card';
+        card.innerHTML = `
+            <video class="clip-video" controls playsinline preload="metadata" src="${link}" aria-label="${esc(name)}"></video>
+            <div class="clip-info">
+                <h3 class="clip-name">${esc(name)}</h3>
+                <p class="clip-meta">${esc(clock(clip.duration))}</p>
+                <p class="clip-hook">${name.includes(clip.hook) ? '' : esc(clip.hook)}</p>
+                <p class="form-error hidden" role="alert"></p>
+            </div>
+            <div class="clip-actions">
+                <a href="${link}" download="${esc(clip.filename)}" class="btn-primary">Download</a>
+                <button type="button" class="btn-secondary clip-details">Post text</button>
+                <button type="button" class="btn-secondary clip-post">Post to YouTube</button>
+            </div>`;
+
+        const details = card.querySelector('.clip-details');
+        details.classList.toggle('hidden', !text.description && !text.hashtags);
+        details.addEventListener('click', () => showDetails(text));
+        card.querySelector('.clip-post').addEventListener('click', event => postClip(job.id, index, event.currentTarget));
+        card.querySelector('video').addEventListener('error', () => {
+            const error = card.querySelector('.form-error');
+            error.textContent = 'This clip is not in the output folder any more.';
+            error.classList.remove('hidden');
         });
+        return card;
+    }
 
-        if (errors && errors.length > 0) {
-            errors.forEach(err => addLog('⚠️ ' + err));
+    // Without an AI the engine only fills in placeholders, and those are not worth posting
+    function postText(clip) {
+        const byRules = /^Engaging segment from /.test(clip.description || '');
+        return {
+            title: (clip.title || '').replace(/^Clip: /, ''),
+            description: byRules ? '' : clip.description || '',
+            hashtags: byRules ? '' : [].concat(clip.hashtags || []).join(' ')
+        };
+    }
+
+    function showDetails(text) {
+        for (const field of document.querySelectorAll('[data-detail]')) {
+            const value = text[field.dataset.detail];
+            field.classList.toggle('hidden', !value);
+            field.querySelector('input, textarea').value = value;
         }
-
-        addLog('✅ Processing complete!');
+        $('copy-status').textContent = '';
+        $('details-modal').showModal();
     }
 
-    function showError(message) {
-        elements.processBtn.disabled = false;
-        elements.processBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>Generate Clips</span>';
-        addLog('❌ Error: ' + message);
-        alert('Error: ' + message);
-    }
-
-    // Load available fonts
-    async function loadFonts() {
+    async function copyField(button) {
+        const field = $(button.dataset.copy);
+        const icon = button.querySelector('use');
         try {
-            const response = await fetch('/api/fonts');
-            const data = await response.json();
-
-            if (elements.fontSelect && data.fonts) {
-                elements.fontSelect.innerHTML = '';
-
-                // Create style element for fonts
-                let fontCss = '';
-
-                data.fonts.forEach(font => {
-                    if (font.available) {
-                        const option = document.createElement('option');
-                        option.value = font.name;
-                        option.textContent = font.name;
-                        elements.fontSelect.appendChild(option);
-
-                        // Add font-face rule
-                        if (font.path) {
-                            fontCss += `
-                                @font-face {
-                                    font-family: '${font.name}';
-                                    src: url('${font.path}');
-                                }
-                            `;
-                        }
-                    }
-                });
-
-                // Inject font styles
-                if (fontCss) {
-                    const style = document.createElement('style');
-                    style.textContent = fontCss;
-                    document.head.appendChild(style);
-                }
-
-                // Set saved font
-                const savedFont = localStorage.getItem('caption_font');
-                if (savedFont) {
-                    elements.fontSelect.value = savedFont;
-                }
-
-                updateFontPreview();
+            if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+            else {
+                // Without https a browser only allows the old way
+                field.select();
+                if (!document.execCommand('copy')) throw new Error('refused');
             }
-        } catch (e) {
-            console.error('Failed to load fonts:', e);
+            icon.setAttribute('href', '#i-check');
+            $('copy-status').textContent = 'Copied.';
+            setTimeout(() => icon.setAttribute('href', '#i-copy'), 1500);
+        } catch {
+            field.select();
+            $('copy-status').textContent = 'The browser did not allow copying. The text is selected, so press Ctrl+C or Cmd+C.';
         }
     }
 
-    // Update font preview
-    function updateFontPreview() {
-        if (elements.fontSelect && elements.fontPreview) {
-            const selectedFont = elements.fontSelect.value;
-            localStorage.setItem('caption_font', selectedFont);
-            elements.fontPreview.innerHTML = `<span style="font-family: '${selectedFont}', sans-serif; font-size: 24px;">SAMPLE TEXT Preview</span>`;
-        }
-    }
+    // ---------- History ----------
 
-    // Stop current job
-    async function stopCurrentJob() {
-        if (!state.jobId) return;
-
+    async function loadHistory(all = false) {
+        let jobs;
         try {
-            const response = await fetch(`/api/job/${state.jobId}/stop`, { method: 'POST' });
-            const data = await response.json();
-
-            if (data.status === 'stopped') {
-                addLog('🛑 Job stopped by user');
-                stopPolling();
-                elements.progressStage.textContent = 'Stopped';
-                if (elements.stopBtn) {
-                    elements.stopBtn.style.display = 'none';
-                }
-            }
-        } catch (e) {
-            console.error('Failed to stop job:', e);
+            jobs = (await api('/api/jobs')).jobs || [];
+        } catch (error) {
+            console.error('The list of earlier jobs could not be loaded:', error);
+            return [];
         }
+        jobs.sort((a, b) => (b.created || 0) - (a.created || 0));
+        // The job that is being watched is already on screen
+        const listed = state.screen === 'busy' ? jobs.filter(job => job.id !== state.jobId) : jobs;
+        const shown = all ? listed : listed.slice(0, HISTORY_SHOWN);
+        $('history-list').replaceChildren(...shown.map(historyItem));
+        $('history-more').textContent = `Show all ${listed.length}`;
+        show('history-more', shown.length < listed.length);
+        show('clear-history-btn', !jobs.some(isRunning));
+        show('history-section', listed.length > 0 && SCREENS[state.screen].includes('history-section'));
+        return jobs;
+    }
+
+    function historyItem(job) {
+        const words = {
+            complete: plural(job.clips?.length || 0, 'clip'),
+            error: 'Failed',
+            stopped: 'Stopped'
+        }[job.status] || `${Math.round(job.progress || 0)}%`;
+        const when = job.created
+            ? new Date(job.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+
+        const item = document.createElement('li');
+        item.innerHTML = `
+            <button type="button" class="history-item">
+                <span class="history-item-info">
+                    <span class="history-item-title">${esc(job.title || job.video_id || job.id)}</span>
+                    <span class="history-item-meta">${esc(when)}</span>
+                </span>
+                <span class="history-item-status ${esc(job.status)}">${esc(words)}</span>
+            </button>`;
+        item.firstElementChild.addEventListener('click', () => {
+            if (job.id !== state.jobId) {
+                state.video = null;
+                fillVideoCard({ video_id: job.video_id, title: job.title, isLocal: /^local_/.test(job.video_id || '') });
+            }
+            if (isRunning(job)) watch(job, true);
+            else showFinished(job, true);
+        });
+        return item;
     }
 
     async function clearHistory() {
-        if (!confirm('Are you sure you want to clear your job history? This cannot be undone.')) {
-            return;
-        }
-
+        if (!confirm('Clear this list? The clips stay in the output folder.')) return;
         try {
-            const response = await fetch('/api/jobs', { method: 'DELETE' });
-            const data = await response.json();
-
-            if (data.status === 'cleared') {
-                elements.historySection.classList.add('hidden');
-                elements.historyList.innerHTML = '';
-            }
-        } catch (e) {
-            console.error('Failed to clear history:', e);
-            alert('Failed to clear history');
+            await api('/api/jobs', { method: 'DELETE' });
+            $('history-list').replaceChildren();
+            show('history-section', false);
+        } catch (error) {
+            alert(error.message);
         }
     }
 
-    // Load job history
-    async function loadJobHistory() {
+    // ---------- Settings ----------
+
+    function openSettings() {
+        $('gemini-key').value = state.settings.geminiKey;
+        $('openai-key').value = state.settings.openaiKey;
+        $('llm-provider').value = state.settings.llmProvider;
+        showProvider();
+        showAntigravity();
+        showYouTube();
+        $('settings-modal').showModal();
+    }
+
+    function saveSettings(event) {
+        event.preventDefault();
+        state.settings = {
+            geminiKey: $('gemini-key').value.trim(),
+            openaiKey: $('openai-key').value.trim(),
+            llmProvider: $('llm-provider').value,
+            llmModel: $('llm-model').value || state.settings.llmModel
+        };
+        saved.set('gemini_key', state.settings.geminiKey);
+        saved.set('openai_key', state.settings.openaiKey);
+        saved.set('llm_provider', state.settings.llmProvider);
+        saved.set('llm_model', state.settings.llmModel);
+        showPicker();
+        $('settings-modal').close();
+    }
+
+    function showProvider() {
+        const provider = $('llm-provider').value;
+        $('provider-hint').textContent = {
+            none: 'Free, and nothing leaves this computer. Titles and hashtags are only written when an AI is used.',
+            antigravity: 'Free, but not an official way in. Google can change or block it.'
+        }[provider] || '';
+        show('antigravity-auth-group', provider === 'antigravity');
+        show('gemini-key-group', provider === 'gemini');
+        show('openai-key-group', provider === 'openai');
+        show('model-group', provider !== 'none');
+        if (provider !== 'none') loadModels(provider);
+    }
+
+    async function loadModels(provider) {
         try {
-            const response = await fetch('/api/jobs');
-            const data = await response.json();
-
-            if (data.jobs && data.jobs.length > 0) {
-                elements.historySection.classList.remove('hidden');
-                elements.historyList.innerHTML = '';
-
-                // Sort by created time descending
-                const sortedJobs = data.jobs.sort((a, b) => (b.created || 0) - (a.created || 0));
-
-                // Show recent 5 jobs
-                sortedJobs.slice(0, 5).forEach(job => {
-                    const item = document.createElement('div');
-                    item.className = 'history-item';
-
-                    const created = job.created ? new Date(job.created * 1000).toLocaleString() : 'Unknown';
-
-                    let statusText = job.status;
-                    if (job.status === 'processing' && job.progress !== undefined) {
-                        statusText = `Processing (${Math.round(job.progress)}%)`;
-                    }
-
-                    item.innerHTML = `
-                        <div class="history-item-info">
-                            <div class="history-item-title">${esc(job.title || job.video_id || job.id)}</div>
-                            <div class="history-item-meta">${created} • Font: ${esc(job.font || 'Default')}</div>
-                        </div>
-                        <span class="history-item-status ${esc(job.status)}">${esc(statusText)}</span>
-                    `;
-
-                    // Click to view results if complete
-                    if (job.status === 'complete' && job.clips) {
-                        item.style.cursor = 'pointer';
-                        item.addEventListener('click', () => {
-                            showResults(job.clips, job.errors || [], job.video_id);
-                            elements.resultsSection.scrollIntoView({ behavior: 'smooth' });
-                        });
-                    }
-
-                    // Click to resume monitoring if processing
-                    if (job.status === 'processing' || job.status === 'started') {
-                        item.style.cursor = 'pointer';
-                        item.title = "Click to view progress";
-                        item.addEventListener('click', () => {
-                            state.jobId = job.id;
-                            state.videoInfo = {
-                                video_id: job.video_id,
-                                title: job.title
-                            };
-
-                            // Restore UI state
-                            elements.progressSection.classList.remove('hidden');
-                            elements.resultsSection.classList.add('hidden');
-                            elements.optionsSection.classList.add('hidden');
-                            elements.optionsSection.classList.add('hidden');
-                            elements.processBtn.disabled = true;
-                            elements.processBtn.innerHTML = '<span class="spinner"></span> Processing...';
-                            if (elements.stopBtn) elements.stopBtn.style.display = '';
-
-                            elements.progressSection.scrollIntoView({ behavior: 'smooth' });
-                            startPolling();
-                        });
-                    }
-
-                    elements.historyList.appendChild(item);
-                });
-            } else {
-                elements.historySection.classList.add('hidden');
-            }
-        } catch (e) {
-            console.error('Failed to load job history:', e);
+            const { models } = await api(`/api/models?provider=${encodeURIComponent(provider)}`);
+            if ($('llm-provider').value !== provider) return;
+            $('llm-model').replaceChildren(...models.map(model => new Option(model.name, model.id)));
+            if (models.some(model => model.id === state.settings.llmModel)) $('llm-model').value = state.settings.llmModel;
+        } catch (error) {
+            $('provider-hint').textContent = error.message;
         }
+    }
+
+    function showAntigravity(message) {
+        $('antigravity-auth-btn').textContent = state.antigravityAuth ? 'Sign out' : 'Sign in with Google';
+        $('auth-status').textContent = message || (state.antigravityAuth ? 'Signed in.' : 'Not signed in.');
+        $('auth-status').classList.toggle('good', state.antigravityAuth && !message);
+        $('auth-status').classList.toggle('bad', Boolean(message));
+        showPicker();
+    }
+
+    async function checkAntigravity() {
+        try {
+            state.antigravityAuth = Boolean((await api('/api/auth/antigravity/status')).authenticated);
+        } catch (error) {
+            console.error('The Antigravity account could not be checked:', error);
+        }
+        showAntigravity();
+    }
+
+    async function switchAntigravity() {
+        const button = $('antigravity-auth-btn');
+        const leaving = state.antigravityAuth;
+        if (leaving && !confirm('Sign out of Antigravity?')) return;
+
+        button.disabled = true;
+        $('auth-status').classList.remove('good', 'bad');
+        $('auth-status').textContent = leaving ? 'Signing out.' : 'Finish signing in on the page that opened in your browser. It waits two minutes.';
+        try {
+            await api(leaving ? '/api/auth/antigravity/logout' : '/api/auth/antigravity', { method: 'POST' });
+            state.antigravityAuth = !leaving;
+            showAntigravity();
+        } catch (error) {
+            showAntigravity(error.message);
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    // ---------- YouTube ----------
+
+    function showYouTube(message) {
+        const channel = state.youtubeChannel?.title;
+        $('youtube-auth-btn').textContent = state.youtubeAuth ? 'Disconnect YouTube' : 'Connect YouTube';
+        $('youtube-auth-status').textContent = message || (state.youtubeAuth
+            ? `Connected${channel ? ` to ${channel}` : ''}.` : 'Only needed to post clips from this page.');
+        $('youtube-auth-status').classList.toggle('good', state.youtubeAuth && !message);
+        $('youtube-auth-status').classList.toggle('bad', Boolean(message));
+        show('post-all-youtube-btn', state.youtubeAuth);
+        document.querySelectorAll('.clip-post').forEach(button => button.classList.toggle('hidden', !state.youtubeAuth));
+    }
+
+    async function checkYouTube() {
+        try {
+            const data = await api('/api/auth/youtube/status');
+            state.youtubeAuth = Boolean(data.authenticated);
+            state.youtubeChannel = data.channel || null;
+        } catch (error) {
+            console.error('The YouTube account could not be checked:', error);
+        }
+        showYouTube();
+    }
+
+    async function switchYouTube() {
+        const button = $('youtube-auth-btn');
+        const leaving = state.youtubeAuth;
+        if (leaving && !confirm('Disconnect YouTube?')) return;
+
+        button.disabled = true;
+        try {
+            if (leaving) {
+                await api('/api/auth/youtube/logout', { method: 'POST' });
+                state.youtubeAuth = false;
+                state.youtubeChannel = null;
+                showYouTube();
+            } else {
+                window.location.href = (await api('/api/auth/youtube/url')).url;
+            }
+        } catch (error) {
+            showYouTube(/client secrets/i.test(error.message)
+                ? 'YouTube needs your own client_secrets.json in the configs folder first. The README explains how.' : error.message);
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function postClip(jobId, index, button) {
+        if (!confirm('Post this clip to your YouTube channel? It is posted as unlisted.')) return;
+        const error = button.closest('.clip-card').querySelector('.form-error');
+        error.classList.add('hidden');
+        button.disabled = true;
+        button.textContent = 'Posting...';
+        try {
+            const { video_id } = await send('/api/youtube/upload', { job_id: jobId, clip_index: index });
+            const link = document.createElement('a');
+            Object.assign(link, {
+                className: 'btn-secondary clip-post', target: '_blank', rel: 'noopener',
+                href: `https://youtu.be/${encodeURIComponent(video_id)}`, textContent: 'Open on YouTube'
+            });
+            button.replaceWith(link);
+        } catch (failure) {
+            error.textContent = readable(failure.message);
+            error.classList.remove('hidden');
+            button.disabled = false;
+            button.textContent = 'Post to YouTube';
+        }
+    }
+
+    async function postAll() {
+        if (!confirm('Schedule all these clips on YouTube? The first goes public in about an hour, then one every hour.')) return;
+        const button = $('post-all-youtube-btn');
+        const notes = $('results-notes');
+        button.disabled = true;
+        button.textContent = 'Scheduling...';
+        let lines;
+        try {
+            const { uploads } = await send('/api/youtube/upload_all', { job_id: state.jobId });
+            lines = uploads.map(upload => `${upload.filename} goes public ${new Date(upload.scheduled_for).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`);
+            button.textContent = 'Scheduled';
+        } catch (error) {
+            lines = [readable(error.message)];
+            button.disabled = false;
+            button.textContent = 'Schedule all on YouTube';
+        }
+        notes.replaceChildren(...lines.map(line => Object.assign(document.createElement('li'), { textContent: line })));
+        show('results-notes', true);
+    }
+
+    // ---------- Start ----------
+
+    // Back to where the page was before a reload, or to a job that is still running
+    async function comeBack() {
+        const { video, job: jobId } = here.get();
+        const jobs = await loadHistory();
+        if (state.video || state.upload) return; // already busy with something new
+        const job = jobs.find(one => one.id === jobId)
+            || (!video && jobs.find(isRunning));
+        if (job) {
+            state.video = video || null;
+            fillVideoCard(video || { video_id: job.video_id, title: job.title, isLocal: /^local_/.test(job.video_id || '') });
+            if (isRunning(job)) watch(job);
+            else showFinished(job);
+        } else if (video) {
+            useVideo(video);
+        }
+    }
+
+    function init() {
+        switchTab(saved.get('source_tab') === 'local' ? 'local' : 'youtube');
+        try {
+            const options = JSON.parse(saved.get('clip_options', '{}'));
+            for (const [id, value] of [['clips-count', options.clips], ['min-length', options.min_length], ['max-length', options.max_length]]) {
+                if (Number.isInteger(value)) $(id).value = value;
+            }
+        } catch { /* the usual values stay */ }
+
+        const tabs = [...document.querySelectorAll('.tab')];
+        tabs.forEach((tab, i) => {
+            tab.addEventListener('click', () => switchTab(tab.dataset.tab));
+            tab.addEventListener('keydown', (event) => {
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') switchTab(tabs[1 - i].dataset.tab, true);
+            });
+        });
+
+        $('url-form').addEventListener('submit', fetchVideo);
+        $('file-input').addEventListener('change', (event) => {
+            uploadFile(event.target.files[0]);
+            event.target.value = ''; // so the same file can be chosen again
+        });
+        $('upload-cancel').addEventListener('click', () => state.upload?.abort());
+
+        // A video dropped anywhere counts, and never makes the browser leave the page
+        const picking = () => !$('source-section').classList.contains('hidden');
+        document.addEventListener('dragover', (event) => {
+            event.preventDefault();
+            if (picking() && event.dataTransfer.types.includes('Files')) {
+                switchTab('local');
+                $('upload-zone').classList.add('dragover');
+            }
+        });
+        document.addEventListener('dragleave', (event) => {
+            if (!event.relatedTarget) $('upload-zone').classList.remove('dragover');
+        });
+        document.addEventListener('drop', (event) => {
+            event.preventDefault();
+            $('upload-zone').classList.remove('dragover');
+            if (picking()) uploadFile(event.dataTransfer.files[0]);
+        });
+
+        $('change-video-btn').addEventListener('click', startOver);
+        $('failed-new-btn').addEventListener('click', startOver);
+        $('new-btn').addEventListener('click', startOver);
+        $('again-btn').addEventListener('click', () => useVideo(state.video, true));
+        $('retry-btn').addEventListener('click', () => useVideo(state.video, true));
+        $('min-length').addEventListener('input', checkLengths);
+        $('max-length').addEventListener('input', checkLengths);
+        checkLengths();
+        $('options-form').addEventListener('submit', makeClips);
+        $('stop-btn').addEventListener('click', stopJob);
+        for (const id of ['video-thumbnail', 'frame-back', 'frame-front']) {
+            $(id).addEventListener('error', () => {
+                $(id).removeAttribute('src');
+                show('video-preview', false);
+            });
+        }
+
+        $('clear-history-btn').addEventListener('click', clearHistory);
+        $('history-more').addEventListener('click', () => loadHistory(true));
+
+        $('theme-toggle').addEventListener('click', () => {
+            const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+            document.documentElement.dataset.theme = next;
+            saved.set('theme', next);
+        });
+        $('settings-btn').addEventListener('click', openSettings);
+        $('picker-change').addEventListener('click', openSettings);
+        $('settings-form').addEventListener('submit', saveSettings);
+        $('llm-provider').addEventListener('change', showProvider);
+        $('antigravity-auth-btn').addEventListener('click', switchAntigravity);
+        $('youtube-auth-btn').addEventListener('click', switchYouTube);
+        $('post-all-youtube-btn').addEventListener('click', postAll);
+        document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', () => copyField(button)));
+        document.querySelectorAll('dialog').forEach(dialog => {
+            dialog.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => dialog.close()));
+            dialog.addEventListener('mousedown', (event) => { if (event.target === dialog) dialog.close(); });
+        });
+
+        loadFonts();
+        checkAntigravity();
+        checkYouTube();
+        comeBack();
     }
 
     document.addEventListener('DOMContentLoaded', init);

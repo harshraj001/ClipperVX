@@ -141,7 +141,7 @@ def number(value, low: int, high: int, usual: int) -> int:
 @app.route('/')
 def index():
     """Main page."""
-    return render_template('index.html')
+    return render_template('index.html', caption=Config.load_default().caption_style)
 
 
 @app.route('/api/models')
