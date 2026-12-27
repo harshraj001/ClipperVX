@@ -5,27 +5,20 @@ from typing import List, Tuple
 
 
 YOUTUBE_URL_PATTERN = re.compile(
-    r'^(https?://)?(www\.)?(youtube\.com/watch\?v=|youtu\.be/|youtube\.com/shorts/)[\w-]{11}'
+    r'^\s*(?:https?://)?(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?(?:[^#\s]*&)?v=|shorts/|live/|embed/)|youtu\.be/)'
+    r'([\w-]{11})(?![\w-])'
 )
 
 
 def validate_youtube_url(url: str) -> bool:
     """Validate YouTube URL format."""
-    return bool(YOUTUBE_URL_PATTERN.match(url))
+    return bool(YOUTUBE_URL_PATTERN.match(url or ""))
 
 
 def extract_video_id(url: str) -> str | None:
     """Extract video ID from YouTube URL."""
-    patterns = [
-        r'youtube\.com/watch\?v=([\w-]{11})',
-        r'youtu\.be/([\w-]{11})',
-        r'youtube\.com/shorts/([\w-]{11})',
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, url)
-        if match:
-            return match.group(1)
-    return None
+    match = YOUTUBE_URL_PATTERN.match(url or "")
+    return match.group(1) if match else None
 
 
 def validate_timestamps(

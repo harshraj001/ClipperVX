@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional
 
 from ..transcriber import Transcript
@@ -162,7 +162,7 @@ class ClipCandidate:
     hashtags: List[str] = None
 
 
-CLIP_SELECTION_PROMPT = '''You are a viral content analyst. Given a video transcript with timestamps, identify the most engaging segments for short-form content (15-60 seconds).
+CLIP_SELECTION_PROMPT = '''You are a viral content analyst. Given a video transcript with timestamps, identify the most engaging segments for short-form content ({min_length}-{max_length} seconds).
 
 TRANSCRIPT:
 {transcript}
@@ -210,6 +210,19 @@ OUTPUT FORMAT:
 Select up to {max_clips} clips. Return ONLY the JSON, no other text.'''
 
 
+AI_TIMEOUT = 180  # seconds to wait for an answer
+
+
+def fit_length(clip: ClipCandidate, transcript: Transcript, shortest: float, longest: float) -> Optional[ClipCandidate]:
+    """Move the end of a clip to the end of a line, so that its length is what was asked for. None if that cannot be done."""
+    if shortest <= clip.end - clip.start <= longest:
+        return clip
+    ends = [s.end for s in transcript.segments if shortest <= s.end - clip.start <= longest]
+    if not ends:
+        return None
+    return replace(clip, end=min(ends, key=lambda end: abs(end - clip.end)))
+
+
 class LLMClipSelector:
     """LLM-powered clip selection."""
     
@@ -226,14 +239,18 @@ class LLMClipSelector:
         if self.provider == "antigravity":
             from ..llm.antigravity_client import AntigravityClient
             self._client = AntigravityClient()
-            if not self._client.is_authenticated():
-                self._client.authenticate()
+            if not self._client.is_authenticated() and not self._client.authenticate():
+                self._client = None
+                raise RuntimeError("not signed in to Antigravity")
         elif self.provider == "gemini":
             from google import genai
-            self._client = genai.Client(api_key=self.config.get_api_key())
+            self._client = genai.Client(
+                api_key=self.config.get_api_key(),
+                http_options=genai.types.HttpOptions(timeout=AI_TIMEOUT * 1000)
+            )
         else:
             from openai import OpenAI
-            self._client = OpenAI(api_key=self.config.get_api_key())
+            self._client = OpenAI(api_key=self.config.get_api_key(), timeout=AI_TIMEOUT)
         
         return self._client
     
@@ -291,7 +308,8 @@ class LLMClipSelector:
             logger.warning(f"Validation error: {error}")
         
         # Convert back to ClipCandidate and remove overlaps
-        candidates = [ClipCandidate(**c) for c in valid_clips]
+        candidates = [fit_length(ClipCandidate(**c), transcript, min_length, max_length) for c in valid_clips]
+        candidates = [c for c in candidates if c]
         candidates = validate_no_overlap([c.__dict__ for c in candidates])
         
         result = [ClipCandidate(**c) for c in candidates[:max_clips]]
@@ -300,7 +318,7 @@ class LLMClipSelector:
         
         return result
     
-    def _format_transcript(self, transcript: Transcript, max_chars: int = 15000) -> str:
+    def _format_transcript(self, transcript: Transcript, max_chars: int = 200000) -> str:
         """Format transcript for LLM prompt."""
         lines = []
         
@@ -312,6 +330,7 @@ class LLMClipSelector:
         
         # Truncate if too long
         if len(text) > max_chars:
+            logger.warning("This video is very long, so the AI only sees the first part of it")
             text = text[:max_chars] + "\n... [transcript truncated]"
         
         return text

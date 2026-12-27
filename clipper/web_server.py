@@ -5,9 +5,7 @@ import re
 import json
 import time
 import uuid
-import shutil
 import threading
-import signal
 import subprocess
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_from_directory, session, redirect, url_for
@@ -18,7 +16,7 @@ import random
 
 from .config import Config, AVAILABLE_MODELS, AVAILABLE_FONTS
 from .orchestrator import ClipperOrchestrator
-from .downloader import YouTubeDownloader
+from .downloader import DownloadError, fetch_info
 from .uploader import YouTubeUploader
 from .utils import get_logger, validate_youtube_url, extract_video_id
 from .web_security import check_can_listen, protect
@@ -50,42 +48,21 @@ jobs_lock = threading.Lock()
 VIDEO_TYPES = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 
 
-def get_video_formats(url: str) -> list:
-    """Get available video formats for quality selection."""
-    
-    try:
-        result = subprocess.run(
-            ["yt-dlp", "-j", "--no-download", url],
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        
-        if result.returncode != 0:
-            return []
-        
-        data = json.loads(result.stdout)
-        formats = []
-        seen = set()
-        
-        for fmt in data.get("formats", []):
-            height = fmt.get("height")
-            if height and height not in seen and fmt.get("vcodec") != "none":
-                seen.add(height)
-                formats.append({
-                    "format_id": fmt.get("format_id"),
-                    "resolution": f"{height}p",
-                    "height": height,
-                    "ext": fmt.get("ext", "mp4"),
-                    "filesize": fmt.get("filesize_approx", 0)
-                })
-        
-        formats.sort(key=lambda x: x["height"], reverse=True)
-        return formats
-        
-    except Exception as e:
-        logger.error(f"Failed to get formats: {e}")
-        return []
+def get_video_formats(info: dict) -> list:
+    """The sizes a video comes in, largest first, each with its best version."""
+    best = {}
+    for fmt in info.get("formats") or []:
+        height = fmt.get("height")
+        # yt-dlp lists the worst version of each size first and the best one last
+        if height and fmt.get("vcodec") not in (None, "none"):
+            best[height] = {
+                "format_id": fmt.get("format_id"),
+                "resolution": f"{height}p",
+                "height": height,
+                "ext": fmt.get("ext", "mp4"),
+                "filesize": fmt.get("filesize") or fmt.get("filesize_approx") or 0
+            }
+    return [best[height] for height in sorted(best, reverse=True)]
 
 
 def load_jobs() -> dict:
@@ -457,51 +434,33 @@ def upload_all_clips():
         
     except Exception as e:
         logger.error(f"Bulk upload error: {e}")
-        return jsonify({"error": str(e)}), 500
+        # Pressing the button again would post the first ones twice, so say which ones are done
+        done = f"{len(results)} of {len(clips)} clips are already scheduled, do not post those again. The next one failed: " if results else ""
+        return jsonify({"error": f"{done}{e}", "uploads": results}), 500
+
+
 @app.route('/api/video-info', methods=['POST'])
 def get_video_info():
-    data = request.json
-    url = data.get('url', '')
+    """Title, length and available sizes of a YouTube video."""
+    data = request.get_json(silent=True)
+    url = data.get('url') if isinstance(data, dict) else None
     
-    if not validate_youtube_url(url):
+    if not isinstance(url, str) or not validate_youtube_url(url):
         return jsonify({"error": "Invalid YouTube URL"}), 400
     
-    video_id = extract_video_id(url)
-    
     try:
-        result = subprocess.run(
-            ["yt-dlp", "--dump-json", "--no-download", url],
-            capture_output=True,
-            text=True,
-            timeout=60
-        )
-        
-        if result.returncode != 0:
-            error_msg = result.stderr or "Failed to fetch video info"
-            logger.error(f"yt-dlp error: {error_msg}")
-            return jsonify({"error": f"yt-dlp error: {error_msg[:200]}"}), 500
-        
-        if not result.stdout.strip():
-            return jsonify({"error": "No data returned from YouTube"}), 500
-        
-        metadata = json.loads(result.stdout)
-        formats = get_video_formats(url)
-        
-        return jsonify({
-            "video_id": video_id,
-            "title": metadata.get("title", ""),
-            "duration": metadata.get("duration", 0),
-            "thumbnail": metadata.get("thumbnail", ""),
-            "formats": formats
-        })
-    except json.JSONDecodeError as e:
-        logger.error(f"JSON decode error: {e}")
-        return jsonify({"error": "Failed to parse video data"}), 500
-    except subprocess.TimeoutExpired:
-        return jsonify({"error": "Request timed out. Try again."}), 500
-    except Exception as e:
+        info = fetch_info(url)
+    except DownloadError as e:
         logger.error(f"Video info error: {e}")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": str(e)}), 502
+    
+    return jsonify({
+        "video_id": extract_video_id(url),
+        "title": info.get("title") or "",
+        "duration": info.get("duration") or 0,
+        "thumbnail": info.get("thumbnail") or "",
+        "formats": get_video_formats(info)
+    })
 
 
 @app.route('/api/upload', methods=['POST'])
@@ -673,9 +632,7 @@ def run_processing(job_id: str, url: str, local_path: str, quality: str,
         if openai_key:
             config.openai_api_key = openai_key
         if llm_provider and llm_provider != 'none':
-            config.llm_provider = llm_provider
-        if llm_model:
-            config.llm_model = llm_model
+            config.use_provider(llm_provider, llm_model)
         
         # Apply font selection
         if font:
@@ -719,7 +676,7 @@ def run_processing(job_id: str, url: str, local_path: str, quality: str,
             clips_data.append({
                 'filename': c.output_path.name,
                 'path': str(c.output_path.resolve()),
-                'relative_path': f"{result.video_id}/{c.output_path.name}",
+                'relative_path': f"{c.output_path.parent.name}/{c.output_path.name}",
                 'duration': c.duration,
                 'hook': c.hook,
                 'title': c.title,

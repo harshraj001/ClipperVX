@@ -2,6 +2,7 @@
 
 import subprocess
 import shutil
+import tempfile
 from pathlib import Path
 from dataclasses import dataclass
 from typing import List, Optional
@@ -11,6 +12,7 @@ from ..clip_selector import ClipCandidate
 from ..config import Config
 from .ass_generator import ASSGenerator
 from ..utils import get_logger
+from ..utils.process import run
 
 logger = get_logger(__name__)
 
@@ -57,7 +59,8 @@ class FFmpegPipeline:
         video_path: Path,
         clip: ClipCandidate,
         captions: List[Caption],
-        output_path: Path
+        output_path: Path,
+        stop_event=None
     ) -> RenderResult:
         """
         Render a clip with burned-in captions.
@@ -72,45 +75,42 @@ class FFmpegPipeline:
             clip: Clip with start/end times
             captions: List of captions (times relative to clip start)
             output_path: Output video path
+            stop_event: Optional threading.Event that ends the work (InterruptedError)
             
         Returns:
             RenderResult with output path and status
         """
-        video_path = Path(video_path)
-        output_path = Path(output_path)
+        video_path = Path(video_path).resolve()
+        output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         
         logger.info(f"Rendering clip: {clip.start:.1f}s - {clip.end:.1f}s")
         
+        # A folder of its own: two jobs at once must not use each other's captions
+        self.temp_dir.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix="render_", dir=self.temp_dir)).resolve()
         try:
-            # Generate ASS subtitle file
-            ass_path = self.temp_dir / f"captions_{output_path.stem}.ass"
-            self.ass_generator.generate(captions, ass_path)
-            
-            # Run combined FFmpeg command
-            duration = clip.end - clip.start
-            
-            # Pass metadata if available
-            title = getattr(clip, 'title', '')
-            description = getattr(clip, 'description', '')
+            self.ass_generator.generate(captions, work_dir / "captions.ass")
+            self._stage_fonts(self.config.fonts_dir, work_dir / "fonts")
             
             self._run_ffmpeg_render(
-                video_path, clip.start, clip.end, ass_path, output_path,
-                title=title, description=description
+                video_path, clip.start, clip.end, work_dir, stop_event,
+                title=getattr(clip, 'title', '') or '',
+                description=getattr(clip, 'description', '') or ''
             )
-            
-            # Cleanup temp files
-            if ass_path.exists():
-                ass_path.unlink()
+            # Only a finished clip gets its real name, so a stopped one never looks like a good one
+            shutil.move(work_dir / "clip.mp4", output_path)
             
             logger.info(f"Rendered: {output_path}")
             
             return RenderResult(
                 output_path=output_path,
-                duration=duration,
+                duration=clip.end - clip.start,
                 success=True
             )
             
+        except InterruptedError:
+            raise
         except Exception as e:
             logger.error(f"Render failed: {e}")
             return RenderResult(
@@ -119,65 +119,60 @@ class FFmpegPipeline:
                 success=False,
                 error=str(e)
             )
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+    
+    def _filter(self) -> str:
+        """The FFmpeg steps from any video to an upright one with captions."""
+        w = self.config.target_width
+        h = self.config.target_height
+        # Blurring a small copy and enlarging it looks the same and is many times faster
+        small_w, small_h = max(16, w // 8 * 2), max(16, h // 8 * 2)
+        
+        return (
+            # Some videos have pixels that are not square
+            f"[0:v]scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,split=2[back][front];"
+            # Create blurred background
+            f"[back]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+            f"crop={small_w}:{small_h},boxblur=5:5,scale={w}:{h},setsar=1[bg];"
+            # Scale foreground to fit, in width and in height
+            f"[front]scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];"
+            # Overlay foreground centered on background
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2,"
+            # Burn subtitles. FFmpeg runs inside the work folder, because a full path with
+            # a quote, a colon or a bracket in it would be read as part of this command
+            f"ass=captions.ass:fontsdir=fonts[outv]"
+        )
     
     def _run_ffmpeg_render(
         self,
         input_path: Path,
         start: float,
         end: float,
-        ass_path: Path,
-        output_path: Path,
+        work_dir: Path,
+        stop_event=None,
         title: str = "",
         description: str = ""
     ):
-        """Run FFmpeg to render final video."""
-        
-        w = self.config.target_width
-        h = self.config.target_height
+        """Run FFmpeg to render clip.mp4 in the work folder."""
         duration = end - start
-        
-        # Complex filter for:
-        # 1. Create blurred background scaled to fill 9:16
-        # 2. Scale foreground to fit within 9:16
-        # 3. Overlay foreground on background
-        # 4. Burn in ASS subtitles
-        
-        # Escape special characters in ASS path for FFmpeg
-        ass_path_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
-        
-        # Stage fonts to a flat directory to ensure libass finds them
-        flat_fonts_dir = self.temp_dir / "fonts_flat"
-        self._stage_fonts(self.config.fonts_dir, flat_fonts_dir)
-        
-        # Get fonts directory from config
-        fonts_dir_escaped = str(flat_fonts_dir).replace("\\", "/").replace(":", "\\:")
-        
-        filter_complex = (
-            # Create blurred background
-            f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},boxblur=20:5[bg];"
-            # Scale foreground to fit
-            f"[0:v]scale={w}:-2:force_original_aspect_ratio=decrease[fg];"
-            # Overlay foreground centered on background
-            f"[bg][fg]overlay=(W-w)/2:(H-h)/2,"
-            # Burn subtitles with fonts dir
-            f"ass='{ass_path_escaped}':fontsdir='{fonts_dir_escaped}'[outv]"
-        )
         
         cmd = [
             "ffmpeg",
+            "-hide_banner",
+            "-loglevel", "error",
             "-y",  # Overwrite output
-            "-ss", str(start),  # Seek before input (faster)
-            "-t", str(duration), # Use duration instead of -to for safer cutting
+            "-ss", f"{start:.3f}",  # Seek before input (faster)
+            "-t", f"{duration:.3f}", # Use duration instead of -to for safer cutting
             "-i", str(input_path),
-            "-filter_complex", filter_complex,
+            "-filter_complex", self._filter(),
             "-map", "[outv]",
-            "-map", "0:a?",  # Map audio if exists
+            "-map", "0:a:0?",  # The first sound track, if there is one
             
             # Metadata handling
             "-map_metadata", "-1",  # Strip all source metadata
-            "-metadata", f"title={title}",
-            "-metadata", f"comment={description}",
+            "-metadata", f"title={title[:200]}",
+            "-metadata", f"comment={description[:1000]}",
             
             "-c:v", "libx264",
             "-preset", self.config.ffmpeg_preset,
@@ -185,24 +180,24 @@ class FFmpegPipeline:
             "-g", "60", 
             "-crf", str(self.config.ffmpeg_crf),
             "-c:a", "aac",
+            "-ac", "2",
             "-b:a", self.config.audio_bitrate,
             "-movflags", "+faststart",  # Enable fast start for web
             "-pix_fmt", "yuv420p",  # Compatibility
-            str(output_path)
+            "clip.mp4"
         ]
         
         logger.debug(f"FFmpeg command: {' '.join(cmd)}")
         
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=600  # 10 minute timeout
-        )
+        # A long clip on a slow computer needs more than ten minutes
+        limit = max(600, duration * 60)
+        try:
+            result = run(cmd, timeout=limit, stop_event=stop_event, cwd=work_dir)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"FFmpeg needed more than {limit / 60:.0f} minutes for this clip, so it was stopped")
         
         if result.returncode != 0:
-            logger.error(f"FFmpeg stderr: {result.stderr}")
-            raise RuntimeError(f"FFmpeg failed: {result.stderr[-500:]}")
+            raise RuntimeError(f"FFmpeg failed: {result.stderr.strip()[-500:]}")
     
     def extract_clip_only(
         self,
@@ -216,7 +211,7 @@ class FFmpegPipeline:
             "ffmpeg",
             "-y",
             "-ss", str(start),
-            "-to", str(end),
+            "-t", str(end - start),
             "-i", str(video_path),
             "-c", "copy",
             str(output_path)

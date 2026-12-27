@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from datetime import datetime
 from dataclasses import dataclass
 from typing import List
@@ -103,6 +104,7 @@ Return ONLY this JSON, no other text:
 
 MAX_WORDS = 4
 MAX_LETTERS = 24
+AI_TIMEOUT = 60  # seconds to wait for an answer
 PAUSE = 0.6  # seconds of silence that end a caption
 
 EMPHASIS_WORDS = {
@@ -115,6 +117,44 @@ EMPHASIS_WORDS = {
 def plain(word: str) -> str:
     """A word without punctuation or capitals, for comparing."""
     return re.sub(r"[^\w']", "", word).lower()
+
+
+def is_wide(letter: str) -> bool:
+    """Chinese, Japanese and Korean letters take the room of two others."""
+    return unicodedata.east_asian_width(letter) in "WF"
+
+
+def width(text: str) -> int:
+    return sum(2 if is_wide(letter) else 1 for letter in text)
+
+
+def unspaced(word: str) -> bool:
+    """Chinese and Japanese are written without spaces. Korean has spaces."""
+    return any(is_wide(letter) and not "\uac00" <= letter <= "\ud7a3" for letter in word)
+
+
+def join(words: List[str]) -> str:
+    """Words as they are written: with spaces, except between Chinese or Japanese ones."""
+    text = ""
+    for before, word in zip([""] + words, words):
+        text += word if not before or (unspaced(before) and unspaced(word)) else f" {word}"
+    return text
+
+
+def pieces(word: Word) -> List[Word]:
+    """A whole line of Chinese or Japanese arrives as one word. Cut it, so it fits and lights up bit by bit."""
+    size = 4
+    if not unspaced(word.word) or len(word.word) <= size:
+        return [word]
+    parts = [word.word[i:i + size] for i in range(0, len(word.word), size)]
+    if len(parts[-1]) == 1:
+        parts[-2:] = [parts[-2] + parts[-1]]
+    each = (word.end - word.start) / len(word.word)
+    cut, start = [], word.start
+    for part in parts:
+        cut.append(Word(part, start, start + each * len(part)))
+        start += each * len(part)
+    return cut
 
 
 class CaptionGenerator:
@@ -165,7 +205,7 @@ class CaptionGenerator:
                 parts = segment.text.split()
                 each = (segment.end - segment.start) / max(1, len(parts))
                 timed = [Word(p, segment.start + i * each, segment.start + (i + 1) * each) for i, p in enumerate(parts)]
-            for word in timed:
+            for word in (piece for whole in timed for piece in pieces(whole)):
                 if word.word.strip() and clip.start <= (word.start + word.end) / 2 < clip.end:
                     words.append(Word(word.word.strip(), max(0.0, word.start - clip.start), word.end - clip.start))
         return words
@@ -177,10 +217,10 @@ class CaptionGenerator:
             group = groups[-1] if groups else None
             if (
                 group is None
-                or len(group) >= MAX_WORDS
-                or sum(len(w.word) + 1 for w in group) + len(word.word) > MAX_LETTERS
+                or (len(group) >= MAX_WORDS and not unspaced(word.word))
+                or width(join([w.word for w in group] + [word.word])) > MAX_LETTERS
                 or word.start - group[-1].end > PAUSE
-                or group[-1].word[-1] in ".!?"
+                or group[-1].word[-1] in ".!?。！？"
             ):
                 groups.append([word])
             else:
@@ -195,7 +235,7 @@ class CaptionGenerator:
             captions.append(Caption(
                 start=group[0].start,
                 end=max(group[0].start + 0.1, min(end, length)),
-                text=" ".join(w.word for w in shown),
+                text=join([w.word for w in shown]),
                 emphasis_words=[w.word for w in shown if plain(w.word) in emphasis],
                 words=shown
             ))
@@ -217,15 +257,19 @@ class CaptionGenerator:
         if self._client is None:
             if self.config.llm_provider == "antigravity":
                 from ..llm.antigravity_client import AntigravityClient
-                self._client = AntigravityClient()
-                if not self._client.is_authenticated():
-                    self._client.authenticate()
+                client = AntigravityClient()
+                if not client.is_authenticated():
+                    raise RuntimeError("not signed in to Antigravity")
+                self._client = client
             elif self.config.llm_provider == "gemini":
                 from google import genai
-                self._client = genai.Client(api_key=self.config.get_api_key())
+                self._client = genai.Client(
+                    api_key=self.config.get_api_key(),
+                    http_options=genai.types.HttpOptions(timeout=AI_TIMEOUT * 1000)
+                )
             else:
                 from openai import OpenAI
-                self._client = OpenAI(api_key=self.config.get_api_key())
+                self._client = OpenAI(api_key=self.config.get_api_key(), timeout=AI_TIMEOUT)
         
         # Log the request
         console.print()
@@ -246,6 +290,7 @@ class CaptionGenerator:
                 max_tokens=8192
             )
         elif self.config.llm_provider == "gemini":
+            from google import genai
             response = self._client.models.generate_content(
                 model=self.config.llm_model,
                 contents=prompt,
