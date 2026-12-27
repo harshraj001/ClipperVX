@@ -302,6 +302,20 @@ def test_stopping_ends_a_render_and_leaves_no_half_clip(tmp_path):
     assert list((tmp_path / "out").iterdir()) == [] and list(config.temp_dir.iterdir()) == []
 
 
+@needs_ffmpeg
+@pytest.mark.skipif(os.name != "nt", reason="about Windows accounts")
+def test_a_finished_clip_can_be_opened_like_any_other_file(tmp_path):
+    video = make_video(tmp_path / "v.mp4", seconds=1)
+    made = FFmpegPipeline(small(tmp_path)).render(video, clip(0, 1), [], tmp_path / "out" / "c.mp4")
+    (tmp_path / "out" / "plain.txt").write_text("x")
+
+    def rights(path):
+        lines = subprocess.run(["icacls", path.name], cwd=path.parent, capture_output=True, text=True).stdout.replace(path.name, "").splitlines()
+        return {line.strip().replace("(I)", "") for line in lines if ":" in line and ";" not in line}
+
+    assert rights(made.output_path) == rights(tmp_path / "out" / "plain.txt")
+
+
 # Captions
 
 def test_sounds_and_speaker_marks_are_not_captions(tmp_path):

@@ -2,7 +2,6 @@
 
 import subprocess
 import shutil
-import tempfile
 from pathlib import Path
 from dataclasses import dataclass
 from typing import List, Optional
@@ -12,7 +11,7 @@ from ..clip_selector import ClipCandidate
 from ..config import Config
 from .ass_generator import ASSGenerator
 from ..utils import get_logger
-from ..utils.process import run
+from ..utils.process import run, work_folder
 
 logger = get_logger(__name__)
 
@@ -87,8 +86,7 @@ class FFmpegPipeline:
         logger.info(f"Rendering clip: {clip.start:.1f}s - {clip.end:.1f}s")
         
         # A folder of its own: two jobs at once must not use each other's captions
-        self.temp_dir.mkdir(parents=True, exist_ok=True)
-        work_dir = Path(tempfile.mkdtemp(prefix="render_", dir=self.temp_dir)).resolve()
+        work_dir = work_folder(self.temp_dir, "render_")
         try:
             self.ass_generator.generate(captions, work_dir / "captions.ass")
             self._stage_fonts(self.config.fonts_dir, work_dir / "fonts")

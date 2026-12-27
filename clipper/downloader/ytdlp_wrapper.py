@@ -6,14 +6,13 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from dataclasses import dataclass
 from typing import List, Optional
 
 from ..utils import get_logger, validate_youtube_url, extract_video_id
-from ..utils.process import run
+from ..utils.process import run, work_folder
 
 logger = get_logger(__name__)
 
@@ -159,7 +158,7 @@ class YouTubeDownloader:
         logger.info(f"Downloading video: {video_id} (quality: {quality})")
         
         # A folder of its own, so two jobs with the same video never touch each other's files
-        folder = Path(tempfile.mkdtemp(prefix="yt_", dir=self.temp_dir))
+        folder = work_folder(self.temp_dir, "yt_")
         try:
             # Both downloads below read this instead of asking YouTube about the video again
             info_file = folder / "info.json"

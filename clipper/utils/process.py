@@ -4,8 +4,19 @@ import os
 import signal
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import List, Optional
+
+
+def work_folder(parent: Path, prefix: str) -> Path:
+    """
+    A new folder for the files of one job. Python's own tempfile makes folders that other accounts of a
+    Windows computer cannot open, and a clip that is moved out of one would stay closed to them.
+    """
+    folder = Path(parent).resolve() / f"{prefix}{uuid.uuid4().hex[:12]}"
+    folder.mkdir(parents=True)
+    return folder
 
 
 def _kill(process: subprocess.Popen):
