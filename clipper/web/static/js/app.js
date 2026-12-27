@@ -493,7 +493,10 @@
         $('results-source').textContent = 'from ' + (job.title || job.video_id);
         show('again-btn', Boolean(state.video));
 
-        const notes = job.errors || [];
+        const notes = [...(job.errors || [])];
+        if (!notes.length && clips.length < job.wanted) {
+            notes.push(`You asked for ${job.wanted} clips, but only ${clips.length} fit this video. A lower “Longest” can give more.`);
+        }
         $('results-notes').replaceChildren(...notes.map(note => {
             const item = document.createElement('li');
             item.textContent = readable(note);

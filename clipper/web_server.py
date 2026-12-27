@@ -584,7 +584,8 @@ def process_video():
         "video_id": video_id,
         "title": data.get('title', 'Video'),
         "created": time.time(),
-        "font": font
+        "font": font,
+        "wanted": max_clips
     }
     save_jobs(processing_jobs)
     
