@@ -290,6 +290,26 @@ def test_only_one_sound_track_and_no_leftovers(tmp_path):
     assert sorted(kinds) == ["audio", "video"] and list(config.temp_dir.iterdir()) == []
 
 
+def test_stop_ends_a_long_step_and_also_counts_for_a_quick_one():
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    began = time.monotonic()
+    with pytest.raises(InterruptedError):
+        run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=90, stop_event=stop)
+    assert time.monotonic() - began < 20
+
+    class SetWhileItRan:
+        asked = 0
+
+        def is_set(self):
+            self.asked += 1
+            return self.asked > 1
+
+    with pytest.raises(InterruptedError):
+        run([sys.executable, "-c", "pass"], timeout=60, stop_event=SetWhileItRan())
+    assert run([sys.executable, "-c", "print(1)"], timeout=60, stop_event=threading.Event()).stdout.strip() == "1"
+
+
 @needs_ffmpeg
 def test_stopping_ends_a_render_and_leaves_no_half_clip(tmp_path):
     video = make_video(tmp_path / "v.mp4", seconds=2)

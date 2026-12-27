@@ -39,6 +39,11 @@ def run(cmd: List[str], timeout: float, stop_event=None, cwd: Optional[Path] = N
     Ends the program at once if `stop_event` is set (InterruptedError), or after `timeout` seconds
     (subprocess.TimeoutExpired).
     """
+    def check_stopped():
+        if stop_event is not None and stop_event.is_set():
+            raise InterruptedError("Job cancelled by user")
+
+    check_stopped()
     process = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -55,12 +60,13 @@ def run(cmd: List[str], timeout: float, stop_event=None, cwd: Optional[Path] = N
         while True:
             try:
                 out, err = process.communicate(timeout=0.5)
-                return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+                break
             except subprocess.TimeoutExpired:
-                if stop_event is not None and stop_event.is_set():
-                    raise InterruptedError("Job cancelled by user")
+                check_stopped()
                 if time.monotonic() > give_up:
                     raise subprocess.TimeoutExpired(cmd, timeout)
     except BaseException:
         _kill(process)
         raise
+    check_stopped()  # a quick step can be done before the stop was noticed
+    return subprocess.CompletedProcess(cmd, process.returncode, out, err)
