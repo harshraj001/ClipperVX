@@ -31,6 +31,9 @@ def read_audio(path: Path):
 class WhisperTranscriber:
     """Transcribe audio using Whisper when subtitles are unavailable."""
     
+    # Remembered for as long as the program runs: trying a card without its libraries again hangs forever
+    card_failed = False
+    
     def __init__(self, model_size: str = "base", device: str = "auto"):
         """
         Initialize Whisper transcriber.
@@ -46,6 +49,8 @@ class WhisperTranscriber:
     def _load_model(self):
         """Lazy load the Whisper model."""
         if self._model is None:
+            if WhisperTranscriber.card_failed:
+                self.device = "cpu"
             try:
                 from faster_whisper import WhisperModel
                 
@@ -111,6 +116,7 @@ class WhisperTranscriber:
             if self.device == "cpu" or not re.search(r"cuda|cublas|cudnn|\bgpu\b|out of memory", str(e), re.IGNORECASE):
                 raise
             logger.warning(f"The graphics card could not be used ({e}), using the processor instead")
+            WhisperTranscriber.card_failed = True
             self.device, self._model = "cpu", None
             self._load_model()
             found, info = self._listen(audio, language, on_progress)

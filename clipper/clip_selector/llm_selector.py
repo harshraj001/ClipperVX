@@ -238,10 +238,11 @@ class LLMClipSelector:
         
         if self.provider == "antigravity":
             from ..llm.antigravity_client import AntigravityClient
-            self._client = AntigravityClient()
-            if not self._client.is_authenticated() and not self._client.authenticate():
-                self._client = None
-                raise RuntimeError("not signed in to Antigravity")
+            client = AntigravityClient()
+            # Signing in is a button in the settings. A run must not open a browser and wait for somebody
+            if not client.is_authenticated():
+                raise RuntimeError("no Antigravity account is connected, connect one in the settings of the web page")
+            self._client = client
         elif self.provider == "gemini":
             from google import genai
             self._client = genai.Client(

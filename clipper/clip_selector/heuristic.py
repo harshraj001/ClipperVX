@@ -1,6 +1,7 @@
 """Heuristic-based clip selection."""
 
 import re
+import textwrap
 from dataclasses import dataclass
 from typing import List, Tuple
 
@@ -233,9 +234,10 @@ class HeuristicSelector:
                     hook=hook,
                     virality_score=min(10, score * 10),
                     reason=reason,
-                    title=f"Clip: {self._generate_hook(text)}",
-                    description=f"Engaging segment from {start:.1f}s to {end:.1f}s",
-                    hashtags=["#highlight", "#viral", "#video"]
+                    # These get posted, so only what is really said
+                    title=hook[:1].upper() + hook[1:],
+                    description=textwrap.shorten(text, 200, placeholder="..."),
+                    hashtags=[]
                 ))
         
         return selected

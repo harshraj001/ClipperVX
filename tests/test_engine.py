@@ -380,6 +380,22 @@ def test_without_an_answer_the_ai_is_asked_only_once_and_the_person_is_told(tmp_
     assert len(result.clips) == 1 and "no key" in result.errors[0]
 
 
+@needs_ffmpeg
+def test_a_run_without_an_account_never_opens_the_sign_in_page(tmp_path, monkeypatch):
+    class NobodySignedIn:
+        def is_authenticated(self):
+            return False
+
+        def authenticate(self, timeout=0):
+            pytest.fail("the sign-in page was opened")
+
+    monkeypatch.setattr("clipper.llm.antigravity_client.AntigravityClient", NobodySignedIn)
+    video = make_video(tmp_path / "talk.mp4", seconds=6)
+    result = Orchestrator(small(tmp_path, llm_provider="antigravity"), talk(6, 2)).run_from_file(video, 1, 2, 4, use_llm=True)
+    assert len(result.clips) == 1
+    assert "no Antigravity account is connected" in result.errors[0] and "built-in rules" in result.errors[0]
+
+
 # Posting to YouTube
 
 def test_uploads_only_contain_what_youtube_accepts(tmp_path, monkeypatch):

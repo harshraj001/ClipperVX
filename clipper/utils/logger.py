@@ -15,7 +15,8 @@ def setup_logging(level: int = logging.INFO) -> None:
         handlers=[RichHandler(console=console, rich_tracebacks=True)]
     )
     # Every web request of the model download and the AI would hide what matters
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    for name in ("httpx", "httpx2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 def get_logger(name: str) -> logging.Logger:
     """Get a logger instance."""
