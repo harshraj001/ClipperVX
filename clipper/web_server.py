@@ -729,7 +729,8 @@ def run_processing(job_id: str, url: str, local_path: str, quality: str,
         
         if job_id in processing_jobs:
             processing_jobs[job_id].update({
-                "status": "complete",
+                "status": "complete" if clips_data else "error",
+                "error": None if clips_data else "; ".join(result.errors) or "No clips were made",
                 "clips": clips_data,
                 "errors": result.errors,
                 "video_id": result.video_id,

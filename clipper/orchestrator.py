@@ -111,6 +111,7 @@ class ClipperOrchestrator:
         Returns:
             ProcessResult with generated clips
         """
+        self.caption_generator.use_llm = use_llm
         min_length = min_length or self.config.min_clip_length
         max_length = max_length or self.config.max_clip_length
         
@@ -331,6 +332,7 @@ class ClipperOrchestrator:
             ProcessResult with generated clips
         """
         video_path = Path(video_path)
+        self.caption_generator.use_llm = use_llm
         min_length = min_length or self.config.min_clip_length
         max_length = max_length or self.config.max_clip_length
         
