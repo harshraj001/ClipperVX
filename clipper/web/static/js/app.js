@@ -100,6 +100,7 @@
             .replace(/^yt-dlp error:\s*/i, '')
             .replace(/^(WARNING:.*\n)+/, '')
             .replace(/^ERROR:\s*(\[[^\]]+\]\s*[\w-]+:\s*)?/, '')
+            .replace(/(\S)\s+\[[^\]]+ @ [0-9a-f]+\][^]*$/i, '$1')
             .trim();
     }
 
