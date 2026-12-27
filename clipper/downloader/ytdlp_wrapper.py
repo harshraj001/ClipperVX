@@ -1,14 +1,43 @@
 """yt-dlp wrapper for downloading YouTube videos."""
 
-import subprocess
+import importlib.util
 import json
+import re
+import shutil
+import subprocess
+import sys
+import time
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Optional, Callable
+from typing import List, Optional
 
 from ..utils import get_logger, validate_youtube_url, extract_video_id
+from ..utils.process import run, work_folder
 
 logger = get_logger(__name__)
+
+RESOLUTIONS = ["2160", "1440", "1080", "720", "480", "360", "240", "144"]
+
+# What yt-dlp says -> what the person can do about it
+PROBLEMS = [
+    (r"not a bot", "YouTube wants proof that this network is not a robot, so it did not hand over the video. "
+                   "Try again later or on another network, or save the video yourself and use it as a local file."),
+    (r"confirm your age|age.restricted|inappropriate for some users", "This video is age-restricted, and YouTube only gives those to people who are signed in."),
+    (r"private video", "This video is private."),
+    (r"members.only|join this channel", "This video is only for members of the channel."),
+    (r"in your country|geo.?restrict", "This video is blocked in your country."),
+    (r"premieres in|live event will begin|is not yet available", "This video has not started yet."),
+    (r"HTTP Error 429|too many requests", "YouTube says there were too many requests from this network. Wait a while and try again."),
+    (r"getaddrinfo|failed to resolve|name resolution|unable to connect|connection (was |attempt |to .* )?(failed|refused|reset|aborted|timed)|"
+     r"timed out|unreachable|WinError 100\d\d|failed to establish", "YouTube could not be reached. Check the internet connection and try again."),
+    (r"HTTP Error 403|requested format is not available|only images are available|nsig|challenge solving",
+     "YouTube refused the download. If this keeps happening, yt-dlp is out of date: run  pip install -U yt-dlp  and install Deno (https://deno.com), which it uses for YouTube."),
+    (r"video unavailable|has been removed|is not available|terminated", "This video is not available on YouTube any more."),
+]
+
+# Problems that are often gone a moment later
+PASSING = r"HTTP Error (403|5\d\d)|timed out|connection|getaddrinfo|failed to resolve|incomplete|bytes read"
+RETRY_PAUSE = 3  # seconds
 
 
 @dataclass
@@ -21,6 +50,7 @@ class DownloadResult:
     duration: float
     description: str
     thumbnail_url: Optional[str] = None
+    folder: Optional[Path] = None  # holds everything above; delete it when done
 
 
 class DownloadError(Exception):
@@ -28,90 +58,125 @@ class DownloadError(Exception):
     pass
 
 
+def ytdlp_command() -> List[str]:
+    """How to start yt-dlp. The copy installed next to ClipperVX is used even when it is not on the PATH."""
+    if importlib.util.find_spec("yt_dlp"):
+        return [sys.executable, "-m", "yt_dlp"]
+    found = shutil.which("yt-dlp")
+    if not found:
+        raise DownloadError("yt-dlp is not installed. Run  pip install yt-dlp")
+    return [found]
+
+
+def explain(stderr: str) -> str:
+    """The reason yt-dlp failed, in words that help."""
+    errors = [line for line in (stderr or "").splitlines() if line.startswith("ERROR:")]
+    said = errors[-1] if errors else (stderr or "").strip()[-300:]
+    said = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?([\w-]{11}:\s*)?", "", said)
+    said = re.split(r"[;.,]?\s*(?:please report this issue|\(caused by|Use --cookies|See\s+https?://)", said, flags=re.IGNORECASE)[0].strip()
+    for pattern, meaning in PROBLEMS:
+        if re.search(pattern, "\n".join(errors) or said, re.IGNORECASE):
+            return f"{meaning} (yt-dlp said: {said[:200]})"
+    return said[:300] or "yt-dlp stopped without saying why"
+
+
+def link(video_id: str) -> str:
+    """The video by itself. A link copied from a playlist would bring the whole playlist."""
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def fetch_info(url: str, stop_event=None) -> dict:
+    """Everything YouTube says about one video, without downloading it."""
+    video_id = extract_video_id(url)
+    if not validate_youtube_url(url) or not video_id:
+        raise DownloadError(f"Invalid YouTube URL: {url}")
+
+    try:
+        result = run(
+            [*ytdlp_command(), "--dump-json", "--no-download", "--no-playlist", "--socket-timeout", "30", link(video_id)],
+            timeout=180, stop_event=stop_event,
+        )
+    except subprocess.TimeoutExpired:
+        raise DownloadError("YouTube took too long to answer. Check the internet connection and try again.")
+    if result.returncode != 0:
+        raise DownloadError(explain(result.stderr))
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise DownloadError("YouTube's answer could not be read. Update yt-dlp with  pip install -U yt-dlp")
+
+
+def pick_captions(info: dict) -> Optional[str]:
+    """
+    The caption track in the language that is spoken, or None when Whisper has to listen instead.
+
+    YouTube also offers machine translations of every video. Those do not match what is said.
+    """
+    written = [code for code in info.get("subtitles") or {} if code != "live_chat"]
+    automatic = list(info.get("automatic_captions") or {})
+    originals = [code for code in automatic if code.endswith("-orig")]
+
+    spoken = (info.get("language") or (originals[0] if originals else "")).split("-")[0].lower()
+    if not spoken:
+        english = [code for code in written if code.split("-")[0] == "en"]
+        return english[0] if english else written[0] if len(written) == 1 else None
+    same = [code for code in written if code.split("-")[0].lower() == spoken]
+    if same:
+        return min(same, key=len)
+    if f"{spoken}-orig" in automatic:
+        return f"{spoken}-orig"
+    return spoken if info.get("language") and spoken in automatic and not originals and not written else None
+
+
 class YouTubeDownloader:
     """Downloads YouTube videos using yt-dlp."""
     
-    def __init__(self, temp_dir: Path):
+    def __init__(self, temp_dir: Path, width: int = 1080):
         self.temp_dir = Path(temp_dir)
         self.temp_dir.mkdir(parents=True, exist_ok=True)
+        self.width = width  # of the finished clips
     
-    def download(
-        self,
-        url: str,
-        quality: str = "best",
-        progress_callback: Optional[Callable[[float], None]] = None
-    ) -> DownloadResult:
+    def download(self, url: str, quality: str = "best", stop_event=None) -> DownloadResult:
         """
         Download video with specified quality and optional subtitles.
         
         Args:
             url: YouTube URL
-            quality: Quality format ID or 'best' (default)
-            progress_callback: Optional callback for progress updates
+            quality: Quality format ID, a height such as 720, or 'best' (default)
+            stop_event: Optional threading.Event that ends the download
             
         Returns:
-            DownloadResult with paths and metadata
+            DownloadResult with paths and metadata. The caller deletes its folder when done.
             
         Raises:
             DownloadError: If download fails
         """
-        if not validate_youtube_url(url):
-            raise DownloadError(f"Invalid YouTube URL: {url}")
+        info = fetch_info(url, stop_event)
+        self._check_downloadability(info)
         
         video_id = extract_video_id(url)
-        if not video_id:
-            raise DownloadError(f"Could not extract video ID from URL: {url}")
-        
         logger.info(f"Downloading video: {video_id} (quality: {quality})")
         
-        # First, get video metadata
-        metadata = self._get_metadata(url)
-        
-        # Check for issues
-        self._check_downloadability(metadata)
-        
-        # Download video
-        video_path = self._download_video(url, video_id, quality)
-        
-        # Try to download subtitles
-        subtitle_path = self._download_subtitles(url, video_id)
-        
-        return DownloadResult(
-            video_path=video_path,
-            subtitle_path=subtitle_path,
-            video_id=video_id,
-            title=metadata.get("title", ""),
-            duration=metadata.get("duration", 0),
-            description=metadata.get("description", ""),
-            thumbnail_url=metadata.get("thumbnail")
-        )
-    
-    def _get_metadata(self, url: str) -> dict:
-        """Extract video metadata without downloading."""
-        cmd = [
-            "yt-dlp",
-            "--dump-json",
-            "--no-download",
-            url
-        ]
-        
+        # A folder of its own, so two jobs with the same video never touch each other's files
+        folder = work_folder(self.temp_dir, "yt_")
         try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=60
+            # Both downloads below read this instead of asking YouTube about the video again
+            info_file = folder / "info.json"
+            info_file.write_text(json.dumps(info), encoding="utf-8")
+            
+            return DownloadResult(
+                video_path=self._download_video(video_id, info_file, folder, quality, stop_event),
+                subtitle_path=self._download_subtitles(info, info_file, folder, stop_event),
+                video_id=video_id,
+                title=info.get("title") or "",
+                duration=info.get("duration") or 0,
+                description=info.get("description") or "",
+                thumbnail_url=info.get("thumbnail"),
+                folder=folder
             )
-            
-            if result.returncode != 0:
-                raise DownloadError(f"Failed to get metadata: {result.stderr}")
-            
-            return json.loads(result.stdout)
-            
-        except subprocess.TimeoutExpired:
-            raise DownloadError("Timeout while fetching metadata")
-        except json.JSONDecodeError:
-            raise DownloadError("Failed to parse metadata JSON")
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
     
     def _check_downloadability(self, metadata: dict):
         """Check if video can be downloaded."""
@@ -120,7 +185,7 @@ class YouTubeDownloader:
             raise DownloadError("Cannot download live streams")
         
         # Check duration (max 2 hours for processing)
-        duration = metadata.get("duration", 0)
+        duration = metadata.get("duration") or 0
         if duration > 7200:
             logger.warning(f"Video is {duration/60:.1f} minutes long. Processing may take a while.")
         
@@ -130,99 +195,85 @@ class YouTubeDownloader:
             raise DownloadError(f"Video is {availability}")
         
         # Check age-gating
-        if metadata.get("age_limit", 0) > 0:
+        if (metadata.get("age_limit") or 0) > 0:
             logger.warning("Video is age-restricted. May require authentication.")
     
-    def _download_video(self, url: str, video_id: str, quality: str = "best") -> Path:
-        """Download video file with specified quality."""
-        output_path = self.temp_dir / f"{video_id}.mp4"
-        
-        # Build format string based on quality
-        if quality == "best" or not quality:
-            format_str = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-        elif quality in ["2160", "1440", "1080", "720", "480", "360", "240", "144"]:
-            # It is a resolution target
-            format_str = f"bestvideo[height<={quality}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best"
-        else:
-            # It is a specific Format ID (e.g. "137")
-            format_str = f"{quality}+bestaudio[ext=m4a]/{quality}/best"
-        
-        cmd = [
-            "yt-dlp",
-            "-f", format_str,
-            "--merge-output-format", "mp4",
-            "-o", str(output_path),
-            "--no-playlist",
-            url
-        ]
-        
-        logger.info(f"Downloading video with format: {format_str}")
-        
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=1800  # 30 minutes max
-            )
-            
-            if result.returncode != 0:
-                raise DownloadError(f"Download failed: {result.stderr}")
-            
-            if not output_path.exists():
-                raise DownloadError("Video file not created")
-            
-            logger.info(f"Video downloaded: {output_path}")
-            return output_path
-            
-        except subprocess.TimeoutExpired:
-            raise DownloadError("Download timed out")
+    def _format_options(self, quality: str) -> List[str]:
+        """What to ask yt-dlp for. Sizes mean the short side, so they work for upright videos too."""
+        usual = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+        if not quality or quality == "best":
+            # More detail than the clip can show only costs time
+            return ["-f", usual, "-S", f"res:{self.width}"]
+        if quality in RESOLUTIONS:
+            return ["-f", usual, "-S", f"res:{quality}"]
+        # It is a specific Format ID (e.g. "137")
+        return ["-f", f"{quality}+bestaudio[ext=m4a]/{quality}+bestaudio/{quality}/{usual}"]
     
-    def _download_subtitles(self, url: str, video_id: str) -> Optional[Path]:
-        """Download subtitles if available."""
-        output_template = str(self.temp_dir / video_id)
+    def _download_video(self, video_id: str, info_file: Path, folder: Path, quality: str, stop_event=None) -> Path:
+        """Download video file with specified quality."""
+        output_path = folder / "video.mp4"
+        cmd = [
+            *ytdlp_command(),
+            *self._format_options(quality),
+            "--merge-output-format", "mp4",
+            "-o", str(folder / "video.%(ext)s"),
+            "--no-playlist",
+            "--socket-timeout", "30",
+        ]
+        source = ["--load-info-json", str(info_file)]
+        
+        for attempts_left in (2, 1, 0):
+            try:
+                result = run([*cmd, *source], timeout=3600, stop_event=stop_event)
+            except subprocess.TimeoutExpired:
+                raise DownloadError("The download took more than an hour, so it was stopped. Try a lower quality.")
+            if result.returncode == 0:
+                break
+            if not attempts_left or not re.search(PASSING, result.stderr, re.IGNORECASE):
+                raise DownloadError(explain(result.stderr))
+            # YouTube now and then refuses a link it has just given out. A new link then works
+            logger.warning("YouTube did not send the video, trying again")
+            time.sleep(RETRY_PAUSE)
+            source = [link(video_id)]
+        
+        if not output_path.exists():
+            # A video that comes in one piece keeps its own kind of file
+            others = [f for f in folder.glob("video.*") if f.suffix in (".webm", ".mkv", ".mov", ".3gp", ".flv")]
+            if not others:
+                raise DownloadError("The download finished, but there is no video file")
+            output_path = others[0]
+        
+        logger.info(f"Video downloaded: {output_path.stat().st_size / 1e6:.0f} MB")
+        return output_path
+    
+    def _download_subtitles(self, info: dict, info_file: Path, folder: Path, stop_event=None) -> Optional[Path]:
+        """Download the captions in the language of the video, if there are any."""
+        language = pick_captions(info)
+        if not language:
+            logger.info("No captions in the language of this video, will use Whisper")
+            return None
         
         cmd = [
-            "yt-dlp",
+            *ytdlp_command(),
             "--write-auto-sub",
             "--write-sub",
-            "--sub-lang", "en",
+            "--sub-lang", language,
             "--sub-format", "vtt",
             "--skip-download",
-            "-o", output_template,
-            url
+            "-o", str(folder / "captions"),
+            "--socket-timeout", "30",
+            "--load-info-json", str(info_file),
         ]
         
-        logger.info("Checking for subtitles...")
-        
         try:
-            subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=120
-            )
-            
-            # Look for subtitle file
-            subtitle_patterns = [
-                self.temp_dir / f"{video_id}.en.vtt",
-                self.temp_dir / f"{video_id}.en-orig.vtt",
-            ]
-            
-            for pattern in subtitle_patterns:
-                if pattern.exists():
-                    logger.info(f"Subtitles found: {pattern}")
-                    return pattern
-            
-            # Check for any .vtt file
-            vtt_files = list(self.temp_dir.glob(f"{video_id}*.vtt"))
-            if vtt_files:
-                logger.info(f"Subtitles found: {vtt_files[0]}")
-                return vtt_files[0]
-            
-            logger.warning("No subtitles available, will use Whisper")
-            return None
-            
+            result = run(cmd, timeout=120, stop_event=stop_event)
         except subprocess.TimeoutExpired:
-            logger.warning("Subtitle download timed out")
+            logger.warning("The captions took too long to download, will use Whisper")
             return None
+        
+        found = next(folder.glob("captions*.vtt"), None)
+        if found:
+            logger.info(f"Captions found: {language}")
+        else:
+            logger.warning(f"The captions could not be downloaded, will use Whisper. {explain(result.stderr) if result.returncode else ''}")
+        return found

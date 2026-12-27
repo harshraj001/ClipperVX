@@ -1,11 +1,14 @@
 """CLI interface for ClipperVX."""
 
+import sys
+
 import typer
 from pathlib import Path
 from typing import Optional
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 from rich.table import Table
+from rich.text import Text
 from rich import print as rprint
 
 from . import __version__
@@ -18,6 +21,11 @@ app = typer.Typer(
     help="ClipperVX - YouTube to Shorts/Reels automation tool",
     add_completion=False
 )
+
+# Output that goes to a file on Windows cannot hold every letter. A missing tick mark must not end the program
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(errors="replace")
 
 console = Console()
 
@@ -43,25 +51,35 @@ def main(
 
 @app.command()
 def run(
-    url: str = typer.Option(..., "--url", "-u", help="YouTube video URL"),
-    clips: int = typer.Option(3, "--clips", "-c", help="Number of clips to generate"),
-    min_length: int = typer.Option(15, "--min-length", help="Minimum clip length (seconds)"),
-    max_length: int = typer.Option(60, "--max-length", help="Maximum clip length (seconds)"),
+    url: Optional[str] = typer.Option(None, "--url", "-u", help="YouTube video URL"),
+    file: Optional[Path] = typer.Option(None, "--file", "-f", help="A video on this computer, instead of a URL"),
+    clips: int = typer.Option(3, "--clips", "-c", min=1, max=20, help="Number of clips to generate"),
+    min_length: int = typer.Option(15, "--min-length", min=1, help="Minimum clip length (seconds)"),
+    max_length: int = typer.Option(60, "--max-length", min=1, help="Maximum clip length (seconds)"),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output directory"),
-    llm: str = typer.Option("gemini", "--llm", help="LLM provider (gemini/openai)"),
+    llm: Optional[str] = typer.Option(None, "--llm", help="LLM provider (gemini/openai/antigravity). Normally the first one that is set up"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Disable LLM, use heuristics only"),
     verbose: bool = typer.Option(False, "--verbose", "-V", help="Verbose output")
 ):
     """
-    Process a YouTube video and generate clips.
+    Process a YouTube video, or one on this computer, and generate clips.
     
     Example:
         clipper run --url "https://youtube.com/watch?v=xxx" --clips 3
+        clipper run --file talk.mp4
     """
-    # Validate URL
-    if not validate_youtube_url(url):
-        console.print("[red]Error:[/] Invalid YouTube URL")
+    def refuse(reason: str):
+        console.print("[red]Error:[/]", Text(reason))
         raise typer.Exit(1)
+    
+    if bool(url) == bool(file):
+        refuse("Give either --url or --file")
+    if url and not validate_youtube_url(url):
+        refuse("Invalid YouTube URL")
+    if file and not file.is_file():
+        refuse(f"There is no file {file}")
+    if min_length > max_length:
+        refuse(f"--min-length ({min_length}) is more than --max-length ({max_length})")
     
     # Setup logging
     import logging
@@ -73,20 +91,25 @@ def run(
     # Override config with CLI options
     if output:
         config.output_dir = Path(output)
-    config.llm_provider = llm
+    
+    provider = "" if no_llm else llm or config.ready_provider()
+    if provider:
+        try:
+            config.use_provider(provider)
+        except ValueError as e:
+            refuse(str(e))
     
     console.print(f"\n[bold cyan]ClipperVX[/] v{__version__}")
-    console.print(f"[dim]Processing:[/] {url}\n")
+    console.print("[dim]Processing:[/]", Text(str(url or file)))
+    if not provider and not no_llm:
+        console.print("[dim]No AI is set up, so the clips are chosen with the built-in rules[/]")
+    console.print()
     
     # Create orchestrator
-    orchestrator = ClipperOrchestrator(config)
-    
-    # Progress tracking
-    current_stage = {"name": "", "progress": 0}
-    
-    def progress_callback(stage: str, progress: float):
-        current_stage["name"] = stage
-        current_stage["progress"] = progress
+    try:
+        orchestrator = ClipperOrchestrator(config)
+    except RuntimeError as e:
+        refuse(str(e))
     
     # Run pipeline with progress display
     with Progress(
@@ -102,14 +125,17 @@ def run(
         def update_progress(stage: str, pct: float):
             progress.update(task, description=stage, completed=pct * 100)
         
-        result = orchestrator.run(
-            url=url,
+        settings = dict(
             max_clips=clips,
             min_length=min_length,
             max_length=max_length,
-            use_llm=not no_llm,
+            use_llm=bool(provider),
             progress_callback=update_progress
         )
+        if file:
+            result = orchestrator.run_from_file(video_path=file, **settings)
+        else:
+            result = orchestrator.run(url=url, **settings)
     
     # Display results
     console.print()
@@ -125,17 +151,17 @@ def run(
             table.add_row(
                 clip.output_path.name,
                 f"{clip.duration:.1f}s",
-                clip.hook[:40] + "..." if len(clip.hook) > 40 else clip.hook,
+                Text(clip.hook[:40] + "..." if len(clip.hook) > 40 else clip.hook),
                 f"{clip.virality_score:.1f}"
             )
         
         console.print(table)
-        console.print(f"\n[green]✓[/] Output directory: [cyan]{config.output_dir / result.video_id}[/]")
+        console.print("\n[green]✓[/] Output directory:", Text(str(result.folder), style="cyan"))
     
     if result.errors:
         console.print("\n[yellow]Warnings:[/]")
         for error in result.errors:
-            console.print(f"  [dim]•[/] {error}")
+            console.print("  [dim]•[/]", Text(error))
     
     if not result.clips:
         console.print("[red]✗[/] No clips generated")

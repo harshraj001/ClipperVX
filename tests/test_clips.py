@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -98,6 +99,12 @@ def test_a_short_video_still_gives_a_clip():
     clips = HeuristicSelector(15, 60).select(talk(10), 3)
     assert [(c.start, c.end) for c in clips] == [(0, 10)]
     assert HeuristicSelector(15, 60).select(Transcript(), 3) == []
+
+
+def test_without_ai_the_words_for_posting_are_what_is_said():
+    first = HeuristicSelector(15, 60).select(talk(60), 1)[0]
+    assert first.title == "This is sentence number one" and first.hashtags == []
+    assert first.description.startswith("this is sentence number one. this is") and len(first.description) <= 200
 
 
 def test_captions_follow_the_voice():
@@ -198,6 +205,24 @@ def test_a_graphics_card_without_its_libraries_falls_back_to_the_processor(tmp_p
             used.append(whisper.device)
             whisper._model = Model(whisper.device)
 
+    monkeypatch.setattr(WhisperTranscriber, "card_failed", False)
     monkeypatch.setattr(whisper, "_load_model", load)
     assert [s.text for s in whisper.transcribe(tmp_path).segments] == ["hello"]
     assert used == ["auto", "cpu"]
+    assert WhisperTranscriber.card_failed
+
+
+def test_a_card_that_failed_is_not_tried_again(monkeypatch):
+    # The next job makes a new transcriber, and trying the card a second time never ends
+    used = []
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=lambda size, device, compute_type: used.append(device)))
+    for failed in (False, True):
+        monkeypatch.setattr(WhisperTranscriber, "card_failed", failed)
+        WhisperTranscriber()._load_model()
+    assert used == ["auto", "cpu"]
+
+
+def test_a_clip_starts_at_the_beginning_of_a_sentence():
+    lines = ["and that was the end", "of the first long story.", "Then we had the start", "of the other long story."]
+    transcript = Transcript([Segment(i * 5, i * 5 + 5, text) for i, text in enumerate(lines)], 20)
+    assert HeuristicSelector(10, 10).select(transcript, 1)[0].start == 10

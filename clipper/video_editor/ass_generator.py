@@ -1,10 +1,12 @@
 """ASS subtitle file generator."""
 
+import unicodedata
 from pathlib import Path
 from typing import List
 from dataclasses import dataclass
 
 from ..caption_generator import Caption
+from ..caption_generator.generator import join, unspaced
 from ..config import CaptionStyle
 
 HIGHLIGHT = "&H0000FFFF"  # Yellow (AABBGGRR format)
@@ -137,7 +139,16 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         for i, word in enumerate(caption.words):
             start = caption.start if i == 0 else word.start
             end = caption.words[i + 1].start if i + 1 < len(caption.words) else caption.end
-            yield start, end, " ".join(self._word(w.word, w is word) for w in caption.words)
+            parts = [
+                self._word(join([w.word for w in caption.words[:i]]), False),
+                self._word(word.word, True),
+                self._word(join([w.word for w in caption.words[i + 1:]]), False),
+            ]
+            if any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in caption.text):
+                # Arabic and Hebrew run from right to left, but each colour is placed from left to right
+                parts.reverse()
+            space = "" if all(unspaced(w.word) for w in caption.words) else " "
+            yield start, end, space.join(part for part in parts if part)
 
     def _word(self, word: str, lit: bool) -> str:
         # Braces and backslashes are commands in this format, and captions come from other people's videos

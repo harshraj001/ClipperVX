@@ -1,6 +1,7 @@
 """Heuristic-based clip selection."""
 
 import re
+import textwrap
 from dataclasses import dataclass
 from typing import List, Tuple
 
@@ -187,8 +188,10 @@ class HeuristicSelector:
             story_score * self.story_weight
         )
         
-        # A clip that ends in the middle of a sentence feels cut off
-        if text.rstrip()[-1:] in ".!?":
+        # A clip that starts or ends in the middle of a sentence feels cut off
+        if text.rstrip()[-1:] in tuple(".!?"):
+            total_score *= 1.15
+        if not text.lstrip()[:1].islower():
             total_score *= 1.15
         
         # Bonus for clips starting with strong hooks
@@ -231,9 +234,10 @@ class HeuristicSelector:
                     hook=hook,
                     virality_score=min(10, score * 10),
                     reason=reason,
-                    title=f"Clip: {self._generate_hook(text)}",
-                    description=f"Engaging segment from {start:.1f}s to {end:.1f}s",
-                    hashtags=["#highlight", "#viral", "#video"]
+                    # These get posted, so only what is really said
+                    title=hook[:1].upper() + hook[1:],
+                    description=textwrap.shorten(text, 200, placeholder="..."),
+                    hashtags=[]
                 ))
         
         return selected

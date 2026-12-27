@@ -78,6 +78,23 @@ class Transcript:
         }
 
 
+def spoken_words(words: List[Word]) -> List[Word]:
+    """Only what is said: no [Music], no music notes and no >> in front of a new speaker."""
+    kept = []
+    i = 0
+    while i < len(words):
+        if words[i].word.startswith("["):
+            closing = next((j for j in range(i, min(i + 6, len(words))) if words[j].word.rstrip(".,!?:").endswith("]")), None)
+            if closing is not None:
+                i = closing + 1
+                continue
+        text = words[i].word.lstrip(">").strip("♪♫♬")
+        if text and text != "-":
+            kept.append(Word(text, words[i].start, words[i].end))
+        i += 1
+    return kept
+
+
 class VTTParser:
     """Parser for YouTube VTT subtitle files."""
     
@@ -126,12 +143,13 @@ class VTTParser:
 
                 text = self._clean_text("\n".join(fresh))
                 clean_text = self._remove_timing_tags(text)
-                if clean_text:
+                words = spoken_words(self._extract_words(text, start, end)) if clean_text else []
+                if words:
                     segments.append(Segment(
                         start=start,
                         end=end,
-                        text=clean_text,
-                        words=self._extract_words(text, start, end)
+                        text=" ".join(w.word for w in words),
+                        words=words
                     ))
                     max_end = max(max_end, end)
         

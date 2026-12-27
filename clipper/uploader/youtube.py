@@ -22,6 +22,33 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly"
 ]
 
+
+def acceptable(text: str) -> str:
+    """YouTube refuses a whole video when its title or description has < or > in it."""
+    return (text or "").replace("<", "").replace(">", "").strip()
+
+
+def shorten(text: str, size: int, unit=len) -> str:
+    while unit(text) > size:
+        text = text[:-1]
+    return text.rstrip()
+
+
+def fitting_tags(tags: List[str], size: int = 450) -> List[str]:
+    """Tags without # and without repeats, as many as YouTube takes (500 letters, and spaces count extra)."""
+    kept, used = [], 0
+    for tag in tags or []:
+        tag = acceptable(str(tag)).lstrip("#").replace(",", " ").strip()
+        room = len(tag) + (2 if " " in tag else 0) + 1
+        if not tag or tag.lower() in (k.lower() for k in kept):
+            continue
+        if used + room > size:
+            break
+        kept.append(tag)
+        used += room
+    return kept
+
+
 class YouTubeUploader:
     """Handles YouTube authentication and video uploading."""
     
@@ -133,9 +160,9 @@ class YouTubeUploader:
         
         body = {
             "snippet": {
-                "title": title[:100],  # YouTube max title length
-                "description": description[:5000],
-                "tags": tags,
+                "title": shorten(acceptable(title), 100) or "ClipperVX Clip",
+                "description": shorten(acceptable(description), 5000, lambda text: len(text.encode("utf-8"))),
+                "tags": fitting_tags(tags),
                 "categoryId": "22" # People & Blogs default
             },
             "status": {
@@ -165,7 +192,7 @@ class YouTubeUploader:
         
         response = None
         while response is None:
-            status, response = request.next_chunk()
+            status, response = request.next_chunk(num_retries=5)
             if status:
                 logger.info(f"Uploaded {int(status.progress() * 100)}%")
         

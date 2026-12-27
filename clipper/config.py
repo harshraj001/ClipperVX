@@ -102,8 +102,8 @@ class Config:
     @classmethod
     def from_yaml(cls, path: Path) -> "Config":
         """Load configuration from YAML file."""
-        with open(path) as f:
-            data = yaml.safe_load(f)
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
         
         # Extract caption style if present
         caption_data = {}
@@ -133,6 +133,30 @@ class Config:
         if default_path.exists():
             return cls.from_yaml(default_path)
         return cls()
+    
+    def use_provider(self, provider: str, model: str = ""):
+        """Switch to an AI provider. The model of one provider means nothing to another, so it changes along."""
+        if provider not in AVAILABLE_MODELS:
+            raise ValueError(f"Unknown AI provider '{provider}'. Use one of: {', '.join(AVAILABLE_MODELS)}")
+        if provider == "openai":
+            self.openai_model = model or self.openai_model
+        elif model:
+            self.llm_model = model
+        elif provider != self.llm_provider and self.llm_model not in AVAILABLE_MODELS[provider]:
+            self.llm_model = next(iter(AVAILABLE_MODELS[provider]))
+        self.llm_provider = provider
+    
+    def ready_provider(self) -> str:
+        """The first AI provider that has a key or is signed in, or nothing."""
+        if self.gemini_api_key:
+            return "gemini"
+        if self.openai_api_key:
+            return "openai"
+        try:
+            from .llm.antigravity_client import AntigravityClient
+            return "antigravity" if AntigravityClient().is_authenticated() else ""
+        except Exception:
+            return ""
     
     def get_api_key(self) -> str:
         """Get API key based on provider."""
