@@ -57,6 +57,7 @@ def test_only_processes_uploaded_files(web):
     assert process(url="https://youtu.be/abcdefghijk", clips="9999", video_id="../../x").status_code == 200
     job_id, *_ = web.started[0]
     assert job_id.startswith("abcdefghijk_") and web.started[0][4] == 20
+    assert web_server.processing_jobs[job_id]["wanted"] == 20
 
 
 def test_upload(web):
